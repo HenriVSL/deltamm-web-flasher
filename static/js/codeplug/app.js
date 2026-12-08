@@ -58,6 +58,8 @@ function progress(done, total, phase) {
 	p.max = total || 1;
 	p.value = done;
 	const what = { tables: "Reading tables", entries: "Reading entries", check: "Checking the radio", write: "Writing" }[phase] ?? phase;
+	// Stopping between rows would leave related tables out of step.
+	$("#stop").hidden = !state.busy || phase === "write";
 	$("#progress-text").textContent = `${what}: ${done} / ${total} rows`;
 }
 
@@ -219,7 +221,7 @@ async function withRadio(fn) {
 		return await fn(session, id);
 	} finally {
 		try {
-			if (session.active) await session.leave();
+			await session.end();
 		} catch {
 			// the radio may be gone or restarting
 		}
@@ -293,9 +295,10 @@ async function writeRadio() {
 		status("Written. The radio restarts to use the new codeplug; give it a few seconds.", "ok");
 	} catch (e) {
 		failed(e, "Writing failed");
-		if (!(e instanceof AbortedError)) {
-			log("If the radio reported the failure, its codeplug may be partly written: read it again and write again.");
-		}
+		log(
+			"The write did not complete. Leave the radio on for 15 s: it then drops the flash block it was writing and keeps that block's previous contents. " +
+				"Blocks completed before the stop are kept, so the codeplug may be partly written: read the radio again, check it, and write again.",
+		);
 	}
 }
 

@@ -383,7 +383,7 @@ function chooseRelease(releases) {
 
 function chooseOwn() {
 	return h("div", {},
-		filePicker("Your DeltaMM image (.bin):", ".bin,.BIN,.CDD,.cdd", (file) => loadOwn(file)),
+		filePicker("Your DeltaMM image (.bin):", ".bin,.BIN", (file) => loadOwn(file)),
 		S.base ? h("p", { class: "note ok" }, `✓ ${S.base.label}: ${size(S.base.image.length)}, ${S.base.slot.message}.`) : null,
 		S.base?.slot.state === "missing"
 			? h("p", { class: "note warn" }, "This image has no boot slot (a build from before the slot existed, or not a DeltaMM image). It is installed as it is; whether receive audio and DMR work depends on how it was built.")
@@ -499,7 +499,13 @@ async function loadOwn(file) {
 	if (problem) throw new Error(`${file.name}: ${problem}. Is this a firmware image for the D878UVII?`);
 	const slot = findSlot(image);
 	if (slot.state === "several" || slot.state === "invalid") throw new Error(`${file.name}: ${slot.message}. The page does not install an image with a broken boot slot.`);
-	if (await identifyFactory(image)) log(`${file.name} is an AnyTone factory image`);
+	if (await identifyAny(image)) throw new Error(`${file.name} is AnyTone's factory firmware. Choose "Factory firmware" to install it.`);
+	// checkImage() only looks at the vector table, so an image without the
+	// boot slot could be firmware for another radio with the same load address.
+	if (slot.state === "missing" &&
+		!confirm(`${file.name} has no boot slot, so this page cannot tell which radio it is for. Install it only if you are sure it is DeltaMM built for the AT-D878UVII. Continue?`)) {
+		throw new Error(`${file.name}: not installed (no boot slot to identify it).`);
+	}
 	S.base = { image, slot, label: file.name, fileStem: file.name.replace(/\.[^.]*$/, "") };
 	log(`${file.name}: ${image.length} bytes, ${slot.message}`);
 	await buildPlan();

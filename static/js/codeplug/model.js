@@ -587,7 +587,10 @@ function encodeZones(m, image) {
 	const bitsBefore = Array.from(bitmap).concat(Array.from(hidden));
 	const selections = image.get(L.ZONE_SELECTIONS, 0x400);
 	const selBefore = selections.slice();
-	for (const s of orig) putBit(bitmap, 0, s, false);
+	for (const s of orig) {
+		putBit(bitmap, 0, s, false);
+		putBit(hidden, 0, s, false); // a slot left empty keeps no hidden flag
+	}
 	m.zones.forEach((z, i) => {
 		const slot = target[i];
 		putBit(bitmap, 0, slot, true);

@@ -21,7 +21,7 @@ const ACK = 0x06;
 const REFUSED = 0x15;
 
 export const TIMEOUT = {
-	enter: 1500, // DeltaMM may wait up to 1.5 s for a write of its own
+	enter: 2500, // DeltaMM may wait up to 1.5 s for a write of its own before answering
 	reply: 1000,
 	write: 3000, // a write that starts a new flash block copies the last one first
 	leave: 5000, // "END" completes the block in progress
@@ -154,21 +154,38 @@ export class ProgrammingSession {
 		}
 	}
 
+	/// Writes one row. Never retried: a late answer to a first try could be
+	/// taken for the answer to the next frame. Any failure leaves the session
+	/// for abandon(), not leave().
 	async writeRow(address, data) {
 		this.checkAbort();
-		const frame = writeFrame(address, data);
-		for (let attempt = 0; attempt < 2; attempt++) {
-			this.link.discard();
-			await this.link.write(frame);
-			const reply = await this.link.read(1, TIMEOUT.write);
-			if (reply.length === 1 && reply[0] === ACK) return;
-			if (reply.length === 1 && reply[0] === REFUSED) {
-				throw new ProtocolError(`the radio refused the write at ${hexAddress(address)}`);
-			}
-			// No answer: the same row again is harmless.
-			this.retries++;
+		this.wrote = true;
+		this.link.discard();
+		await this.link.write(writeFrame(address, data));
+		const reply = await this.link.read(1, TIMEOUT.write);
+		if (reply.length === 1 && reply[0] === ACK) return;
+		if (reply.length === 1 && reply[0] === REFUSED) {
+			throw new ProtocolError(`the radio refused the write at ${hexAddress(address)}`);
 		}
-		throw new ProtocolError(`no answer to the write at ${hexAddress(address)}`);
+		throw new ProtocolError(
+			reply.length ? `unexpected answer ${reply[0].toString(16)} to the write at ${hexAddress(address)}` : `no answer to the write at ${hexAddress(address)}`,
+		);
+	}
+
+	/// Drops the session without "END" after a write that did not complete.
+	/// DeltaMM then abandons the flash block in progress after its 10 s idle
+	/// time and keeps that block's previous copy; "END" would store the
+	/// half-written block instead.
+	abandon() {
+		this.active = false;
+	}
+
+	/// Ends the session however it went: "END" after reads or a complete
+	/// write, abandon() after writes that did not all go through.
+	async end() {
+		if (!this.active) return;
+		if (this.wrote && !this.writesComplete) this.abandon();
+		else await this.leave();
 	}
 
 	/// Leaves program mode. After writes, the answer says whether the radio

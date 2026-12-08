@@ -112,6 +112,7 @@ export async function writeCodeplug(session, image, base, rows, { onProgress = (
 		last = a;
 		onProgress(++done, total, "write");
 	}
+	session.writesComplete = true;
 	if (!(await session.leave({ strict: true }))) throw new ProtocolError("the radio did not confirm the write");
 }
 

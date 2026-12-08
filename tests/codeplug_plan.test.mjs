@@ -165,6 +165,35 @@ test("a refused write stops the write", async () => {
 	radio.faults.refuseWrites = true;
 	s = await session(radio);
 	await assert.rejects(() => writeCodeplug(s, out, img, writePlan(out, img)), /refused/);
+	// No "END" after a write that did not complete: DeltaMM would store the half-written block.
+	const before = radio.link.written.length;
+	await s.end();
+	assert.equal(radio.link.written.length, before);
+	assert.equal(s.active, false);
+});
+
+test("a stop between written rows sends no END", async () => {
+	const radio = new FakeRadio();
+	let s = await session(radio);
+	const img = await readCodeplug(s);
+	await s.end(); // reads only: END is sent
+	assert.equal(new TextDecoder().decode(radio.link.written.at(-1)), "END");
+	const m = decode(img);
+	m.channels[0].name = "Mine";
+	m.channels[1].name = "Yours";
+	const out = encode(m, img.clone());
+	const rows = writePlan(out, img);
+	s = await session(radio);
+	let writes = 0;
+	const realWrite = s.writeRow.bind(s);
+	s.writeRow = async (a, d) => {
+		if (writes++ === 1) throw new Error("cable pulled");
+		return realWrite(a, d);
+	};
+	await assert.rejects(() => writeCodeplug(s, out, img, rows), /cable pulled/);
+	const before = radio.link.written.length;
+	await s.end();
+	assert.equal(radio.link.written.length, before);
 });
 
 test("an image file written to a radio: read first, laid over, stale contact entries cleared", async () => {

@@ -1,0 +1,53 @@
+# Radio checklist (first hardware run)
+
+Nothing here has run against a real radio yet; every test so far used the
+simulators. Run in Chrome or Edge on `http://localhost:8080`
+(`npm run serve`). Keep `dmm-radio` and the factory V4.00 files at hand
+as the way back.
+
+## 0. Before anything
+
+- [ ] A verified `dmm-radio backup` of the radio exists.
+- [ ] The codeplug is saved (QDMR YAML or `.rdt`).
+
+## 1. Flasher: backup step
+
+- [ ] Radio on normally (DeltaMM): the page finds the port and reads the backup.
+      If the radio data area times out under DeltaMM, note which area.
+- [ ] Same with the factory firmware.
+- [ ] Unpack the downloaded backup zip and run `dmm-radio check-backup` on it:
+      it matches the existing backup.
+
+## 2. Flasher: combine and install
+
+- [ ] Release 0.26.0-slot-1 + the AnyTone V4.00 **zip**: the page reports
+      the boot program found and verified. Download the combined `.bin`:
+      SHA-256 `00f917cbc7a5e7dc10a26c627232fe9a52af0d530c8641b5ea1e86ed5aee4973`.
+- [ ] Same with the `.CDD` alone instead of the zip.
+- [ ] Update mode (PTT + PF3 at power-on): the page identifies `D878UV2`
+      and the boot loader version.
+- [ ] Flash. Progress runs to the end; the radio restarts into DeltaMM.
+- [ ] Log port: `baseband: running`. DMR receive and FM receive audio work.
+- [ ] Connect while the radio is on normally (not update mode): the page
+      refuses and sends no frames.
+- [ ] Unplug the cable mid-flash: the page names the address where it
+      stopped; the radio stays in update mode; flashing again succeeds.
+- [ ] "Try again" after a stop: note what the boot loader does with a
+      second `UPDATE` on the same port.
+- [ ] Factory firmware (the AnyTone zip) as-is, then DeltaMM again.
+
+## 3. Codeplug editor
+
+- [ ] DeltaMM, radio on normally: Read from radio. Counts of channels,
+      zones, contacts and roaming entries match QDMR's read.
+- [ ] Export QDMR YAML; open it in QDMR 0.15.1: same content.
+- [ ] Change one channel name and one frequency; Write. The summary
+      lists only those rows. Read again (and with QDMR): only that changed.
+- [ ] Add a channel to a zone, add a contact, delete a contact no channel
+      uses; write; read back with QDMR: tables consistent, DeltaMM shows
+      the contact name on a call.
+- [ ] Roaming: edit a roaming channel; DeltaMM's roaming still works.
+- [ ] Interrupt a write (unplug): the radio keeps the old codeplug
+      (DeltaMM's copy-per-block writer).
+- [ ] Factory firmware: read only first, compare with the CPS/QDMR. Write
+      a one-field change only after the read matches.
