@@ -1,0 +1,6 @@
+{
+  "$comment": "DeltaMM images the flasher offers, newest first. Written by tools/import_firmware.mjs; see its header for the fields.",
+  "format": 1,
+  "model": "D878UV2",
+  "releases": []
+}

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flasher · DeltaMM Web CPS & Flasher</title>
+<link rel="stylesheet" href="../static/css/tokens.css">
+<link rel="stylesheet" href="../static/css/site.css">
+<link rel="stylesheet" href="flash.css">
+</head>
+<body>
+<header class="site-header">
+	<a class="brand" href="../">DeltaMM Web</a>
+	<nav>
+		<a href="../">Home</a>
+		<a href="./" aria-current="page">Flasher</a>
+		<a href="../codeplug/">Codeplug editor</a>
+	</nav>
+</header>
+<main>
+	<h1>Flasher for the AnyTone AT-D878UVII</h1>
+	<p>Back up your radio, then install <a href="https://github.com/deltamm-org/firmware">DeltaMM</a>, your own build,
+	or the factory firmware through the radio's update mode. Everything happens in this browser tab: your radio's data
+	and your AnyTone files never leave your computer.</p>
+	<noscript><p class="note bad">This page needs JavaScript.</p></noscript>
+	<div id="flasher" aria-live="polite">
+		<p class="muted">Loading…</p>
+	</div>
+	<details class="card log-card">
+		<summary>Log</summary>
+		<div id="log" class="log" role="log"></div>
+	</details>
+</main>
+<footer class="site-footer">
+	MIT licensed. Contains no AnyTone code. <a href="https://github.com/deltamm-org/firmware">DeltaMM source</a>.
+	<a href="#sim" id="sim-link">Practice mode (no radio needed)</a>.
+</footer>
+<script type="module" src="../static/js/flasher/app.js"></script>
+</body>
+</html>

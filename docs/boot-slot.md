@@ -26,8 +26,10 @@ version other than 1, a capacity other than 2048, or a slot that is
 already filled.
 
 The firmware uses the program only when length = capacity and the CRC
-matches; otherwise DMR reports that the image has no boot program, and
-FM works as before.
+matches. Otherwise the baseband chip does not start, and since FM receive
+audio also passes through it, the radio has no receive audio at all
+(neither DMR nor FM; beeps still work). An image with an empty slot is
+for testing only.
 
 ## Where the program comes from
 

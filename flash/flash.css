@@ -1,0 +1,47 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Henri Lavikainen */
+/* The flasher page: numbered steps, choice cards, progress. Colors come from tokens.css. */
+
+.small { font-size: var(--text-sm); }
+.steps { list-style: none; padding: 0; margin: var(--space-4) 0; counter-reset: step; }
+.step {
+	counter-increment: step; background: var(--surface); border: 1px solid var(--border);
+	border-radius: var(--radius); margin: var(--space-3) 0; padding: var(--space-3) var(--space-4);
+}
+.step > .step-head { display: flex; align-items: center; gap: var(--space-3); }
+.step > .step-head::before {
+	content: counter(step); flex: none; width: 2rem; height: 2rem; border-radius: 50%;
+	display: inline-flex; align-items: center; justify-content: center; font-weight: 700;
+	background: var(--surface-2); color: var(--muted);
+}
+.step.active { box-shadow: var(--shadow); border-color: var(--accent); }
+.step.active > .step-head::before { background: var(--accent); color: var(--accent-text); }
+.step.done > .step-head::before { content: "✓"; background: var(--ok-soft); color: var(--ok); }
+.step-head h2 { margin: 0; font-size: var(--h3); flex: 1; }
+.step-head .summary { color: var(--muted); font-size: var(--text-sm); }
+.step-body { margin-top: var(--space-3); }
+.step:not(.active) .step-body { display: none; }
+
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin: var(--space-3) 0; }
+.choices { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); margin: var(--space-3) 0; }
+.choice {
+	display: block; cursor: pointer; border: 2px solid var(--border); border-radius: var(--radius-sm);
+	padding: var(--space-3); background: var(--surface);
+}
+.choice:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.choice:has(input:disabled) { opacity: 0.6; cursor: not-allowed; }
+.choice strong { display: block; }
+.choice input { margin-right: var(--space-2); }
+
+.confirm-box { border: 1px dashed var(--warn); border-radius: var(--radius-sm); padding: var(--space-3); margin: var(--space-3) 0; }
+.confirm-box label { display: flex; gap: var(--space-2); align-items: flex-start; }
+
+.kv { border-collapse: collapse; margin: var(--space-2) 0; font-size: var(--text-sm); }
+.kv th { text-align: left; color: var(--muted); font-weight: 600; padding: 0.15em 1em 0.15em 0; vertical-align: top; }
+.kv td { padding: 0.15em 0; word-break: break-all; }
+.progress-view { margin: var(--space-3) 0; }
+.progress-label { font-weight: 600; margin-bottom: var(--space-1); }
+.sim-banner { background: var(--warn-soft); border: 1px solid var(--warn); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); }
+.log-card summary { cursor: pointer; font-weight: 600; }
+.file-pick { display: block; margin: var(--space-2) 0; }
+.checks { list-style: none; padding-left: 0; }

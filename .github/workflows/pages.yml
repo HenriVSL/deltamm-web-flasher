@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: MIT
+name: Test and publish the site
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Check that every module parses
+        run: find static tools -name '*.js' -o -name '*.mjs' | xargs -n1 node --check
+      - name: Tests
+        run: npm test
+      - name: No factory firmware files in the tree
+        run: |
+          if git ls-files | grep -iE '\.(cdd|cdi|spi|rdt)$'; then echo "factory files must not be committed"; exit 1; fi
+          for f in firmware/d878uv2/*.bin; do
+            [ -e "$f" ] || continue
+            node tools/import_firmware.mjs --check "$f"
+          done
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Collect the site
+        run: |
+          mkdir _site
+          cp -r index.html flash codeplug static data firmware docs LICENSE NOTICE _site/
+          touch _site/.nojekyll
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

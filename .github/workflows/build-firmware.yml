@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: MIT
+# Builds DeltaMM from source with the baseband boot slot left empty (no
+# DMM_STOCK_FIRMWARE), so the image holds no AnyTone code, and proposes it
+# as a release of this site.
+name: Build a DeltaMM image
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: DeltaMM repository to build
+        default: HenriVSL/firmware
+      ref:
+        description: Branch, tag or commit (must contain the boot slot)
+        required: true
+      version:
+        description: Version shown on the site (e.g. 0.26.0-web-1)
+        required: true
+      notes:
+        description: One line for the release list
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          path: deltamm
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Arm GNU Toolchain
+        id: toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/arm-gnu-toolchain
+          key: arm-gnu-toolchain-14.2.rel1-x86_64
+      - if: steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/arm-gnu-toolchain
+          curl -sSL https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi.tar.xz \
+            | tar -xJ --strip-components=1 -C ~/arm-gnu-toolchain
+      - name: Build without the factory boot program
+        working-directory: deltamm
+        run: |
+          ARM_GNU_TOOLCHAIN=~/arm-gnu-toolchain cmake --preset fw-d878uv2-release
+          cmake --build --preset fw-d878uv2-release
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Import the image
+        env:
+          VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
+          REPO: ${{ inputs.repository }}
+        run: |
+          image=$(node tools/find_image.mjs deltamm/build/fw-d878uv2-release)
+          echo "image: $image"
+          commit_url="https://github.com/$REPO/commit/$(git -C deltamm rev-parse HEAD)"
+          node tools/import_firmware.mjs "$image" --version "$VERSION" --notes "$NOTES" --commit "$commit_url"
+          npm test
+      - name: Propose the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ inputs.repository }}
+          REF: ${{ inputs.ref }}
+        run: |
+          case "$VERSION" in *[!A-Za-z0-9._-]*) echo "bad version"; exit 1;; esac
+          branch="firmware/$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add firmware data/releases.json
+          git commit -m "Add DeltaMM $VERSION"
+          git push origin "$branch"
+          gh pr create --title "DeltaMM $VERSION" --body "Built from $REPO@$REF with the boot slot empty."
