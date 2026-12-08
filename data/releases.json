@@ -2,5 +2,15 @@
   "$comment": "DeltaMM images the flasher offers, newest first. Written by tools/import_firmware.mjs; see its header for the fields.",
   "format": 1,
   "model": "D878UV2",
-  "releases": []
+  "releases": [
+    {
+      "version": "0.26.0-slot-1",
+      "date": "2026-12-08",
+      "file": "firmware/d878uv2/DeltaMM_0.26.0-slot-1.bin",
+      "size": 204488,
+      "sha256": "a5f142ff0b3ad1a581abcba87f973d21d877f1d8e0311038e76478ef42c8422f",
+      "notes": "DeltaMM 0.26.0 with the boot slot (branch feat/web-boot-slot 0aac2d67). Not yet tested on a radio.",
+      "commit": ""
+    }
+  ]
 }
