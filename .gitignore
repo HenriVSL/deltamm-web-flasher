@@ -1,0 +1,6 @@
+node_modules/
+*.CDD
+*.CDI
+*.spi
+*.rdt
+/local/

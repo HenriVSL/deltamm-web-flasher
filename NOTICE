@@ -1,0 +1,23 @@
+DeltaMM Web CPS & Flasher (AnyTone AT-D878UVII)
+
+Website (HTML, CSS, JavaScript, data/, tools/)
+  Copyright (c) 2026 Henri Lavikainen. MIT License (LICENSE).
+  Structure and some modules adapted from the DM32 Web CPS & Flasher
+  (https://github.com/donttellmeimcute/dm32-web-cps-flasher), itself the
+  RadioFoundry web flasher: Copyright (c) 2026 The RadioFoundry Authors and
+  lyra XE1POC, MIT License. Adapted files keep their SPDX headers and
+  copyright lines.
+
+Firmware images (firmware/d878uv2/)
+  DeltaMM (https://github.com/deltamm-org/firmware), MIT License,
+  Copyright (c) 2026 Tommi Tauriainen and contributors. Built from source
+  with the baseband boot slot empty (docs/boot-slot.md).
+
+Not included
+  No AnyTone firmware, CPS or boot program bytes are part of this
+  repository. The flasher cuts the SCT3258 boot program out of a factory
+  firmware file the visitor selects and merges it into the image inside
+  the browser. AnyTone file names and SHA-256 sums appear only to
+  recognise that file.
+
+AnyTone is a trademark of Qixiang Electron Science & Technology Co., Ltd.

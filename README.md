@@ -1,0 +1,39 @@
+# DeltaMM Web CPS & Flasher
+
+A static site for the AnyTone AT-D878UVII running
+[DeltaMM](https://github.com/deltamm-org/firmware):
+
+- **Flasher** (`flash/`): backup of the radio's own data, then install
+  DeltaMM, or the factory firmware, through the boot loader's update mode
+  (power on holding PTT and PF3), over Web Serial.
+- **Combiner**: published DeltaMM images ship with the SCT3258 baseband
+  boot program left out (`docs/boot-slot.md`). The page cuts it out of the
+  visitor's own AnyTone firmware file and fills the slot in the browser,
+  so this site never distributes AnyTone code.
+- **Codeplug editor** (`codeplug/`): reads and writes the D878UVII
+  codeplug over the programming protocol, edits channels, zones,
+  contacts, scan lists and roaming; opens and saves QDMR YAML.
+
+Structure inspired by, and some modules adapted from, the
+[DM32 Web CPS & Flasher](https://github.com/donttellmeimcute/dm32-web-cps-flasher)
+(MIT). See `NOTICE`.
+
+## Run locally
+
+Web Serial needs `https://` or `localhost`:
+
+```sh
+npm run serve        # http://localhost:8080
+npm test             # node --test, no dependencies
+```
+
+## Publishing a firmware image
+
+Build DeltaMM **without** `DMM_STOCK_FIRMWARE` (the slot stays empty), then:
+
+```sh
+node tools/import_firmware.mjs <path/to/DeltaMM_x.y.z.bin> --version x.y.z
+```
+
+It refuses an image whose slot is missing or filled, copies it to
+`firmware/d878uv2/` and adds it to `data/releases.json`.

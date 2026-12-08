@@ -1,0 +1,57 @@
+# The baseband boot slot
+
+The D878UVII's DMR baseband chip (SCT3258) needs a 2 KB boot program made
+for that chip, loaded into it at every power-on. That program is AnyTone's
+code, so published DeltaMM images ship with an **empty slot** for it, and
+the flasher fills the slot in the browser from the visitor's own factory
+firmware file. Nothing of AnyTone's is hosted here or sent anywhere.
+
+## Slot format (version 1)
+
+The slot is one object in the image's read-only data, 4-byte aligned,
+2080 bytes. All numbers are little-endian.
+
+| Offset | Size | Field | Empty | Filled |
+| --- | --- | --- | --- | --- |
+| 0 | 16 | magic, ASCII `DMM-SCT3258-BOOT` (no NUL) | same | same |
+| 16 | 4 | format version | 1 | 1 |
+| 20 | 4 | capacity in bytes | 2048 | 2048 |
+| 24 | 4 | length of the boot program | 0 | 2048 |
+| 28 | 4 | CRC-32 (zlib) of the 2048 data bytes | 0 | CRC |
+| 32 | 2048 | the boot program | all 0x00 | program |
+
+The magic occurs exactly once in an image. A tool that fills the slot
+refuses an image where it finds the magic zero or several times, a
+version other than 1, a capacity other than 2048, or a slot that is
+already filled.
+
+The firmware uses the program only when length = capacity and the CRC
+matches; otherwise DMR reports that the image has no boot program, and
+FM works as before.
+
+## Where the program comes from
+
+The visitor picks the factory firmware they downloaded from AnyTone: the
+release `.zip`, or the `.CDD` from it. The page identifies the `.CDD` by
+its SHA-256, cuts 2048 bytes at the known offset and checks them against
+the program's SHA-256 before using them.
+
+| Factory file | SHA-256 of the `.CDD` | Offset |
+| --- | --- | --- |
+| D878UVII V3.06 | `0973126fc33fda1d734dbc064852648710de52f44c2bc7df07bc9fd4272cfef8` | 0xDBAD2 |
+| D878UVII V3.08N | `97d1d8428f3865f7db2612ee144a65a9d42db562c563363e5d69423d1e37b536` | 0xDBB42 |
+| D878UVII V4.00 | `8f840cfcfc1bb9acab65429ced211481eeb80079725ec46cf225afce071afeeb` | 0xD9CC6 |
+
+SHA-256 of the 2048-byte program itself:
+`743515b9f7cd90737c1fff29b652b7558bc5a56487ec38df4fdea8877e7a619a`
+(the firmware build's `cmake/BasebandBootBlob.cmake` checks the same
+bytes, hashed as lowercase hex text:
+`3189bb6f78fd306641d98c4de2fe0da549d8323a88419ff6e9b65eb414077727`).
+
+## Published images
+
+`data/releases.json` lists each image under `firmware/d878uv2/` with its
+size and SHA-256, taken with the slot empty. The page checks both before
+it fills the slot, and checks the filled image (stack pointer in RAM,
+reset handler inside the image, size below the radio data at
+0x080F5800) before flashing it to 0x08004000.

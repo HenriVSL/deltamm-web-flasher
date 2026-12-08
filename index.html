@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeltaMM Web CPS & Flasher</title>
+<link rel="stylesheet" href="static/css/tokens.css">
+<link rel="stylesheet" href="static/css/site.css">
+</head>
+<body>
+<header class="site-header">
+	<a class="brand" href="./">DeltaMM Web</a>
+	<nav>
+		<a href="./" aria-current="page">Home</a>
+		<a href="flash/">Flasher</a>
+		<a href="codeplug/">Codeplug editor</a>
+	</nav>
+</header>
+<main>
+	<h1>DeltaMM for the AnyTone AT-D878UVII, in your browser</h1>
+	<p>Install the open-source <a href="https://github.com/deltamm-org/firmware">DeltaMM</a> firmware and edit your
+	codeplug without installing anything. Everything runs on your computer: the radio, your files and backups never
+	leave it.</p>
+
+	<div class="cards">
+		<section class="card">
+			<h2>Flasher</h2>
+			<p>Back up the radio, then install DeltaMM or go back to the factory firmware over the USB cable.</p>
+			<p>DeltaMM's DMR receiver needs a 2 KB boot program for the baseband chip that belongs to AnyTone. It is not
+			hosted here: the flasher takes it from the factory firmware file you downloaded from AnyTone and adds it to
+			the image inside your browser.</p>
+			<a class="button primary" href="flash/">Open the flasher</a>
+		</section>
+		<section class="card">
+			<h2>Codeplug editor</h2>
+			<p>Read, edit and write channels, zones, contacts, scan and roaming lists. Works with DeltaMM and with the
+			factory firmware. Opens and saves QDMR YAML files.</p>
+			<a class="button primary" href="codeplug/">Open the editor</a>
+		</section>
+	</div>
+
+	<h2>What you need</h2>
+	<ul>
+		<li><strong>Chrome or Edge</strong> on a desktop computer (Windows, macOS, Linux). Both pages use Web Serial,
+		which Firefox and Safari do not have.</li>
+		<li>The radio's USB programming cable.</li>
+		<li>For installing DeltaMM: AnyTone's D878UVII firmware release (V3.06, V3.08N or V4.00), the <code>.zip</code>
+		as downloaded or the <code>.CDD</code> file from it.</li>
+	</ul>
+	<p class="note warn">DeltaMM is experimental firmware. Keep the backup the flasher offers, and transmit only where
+	you are licensed to.</p>
+</main>
+<footer class="site-footer">
+	MIT licensed. Contains no AnyTone code. <a href="https://github.com/deltamm-org/firmware">DeltaMM source</a>.
+</footer>
+</body>
+</html>
