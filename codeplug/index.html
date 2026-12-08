@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codeplug editor · DeltaMM Web CPS & Flasher</title>
+<link rel="stylesheet" href="../static/css/tokens.css">
+<link rel="stylesheet" href="../static/css/site.css">
+<link rel="stylesheet" href="editor.css">
+<script type="module" src="../static/js/codeplug/app.js"></script>
+</head>
+<body>
+<header class="site-header">
+	<a class="brand" href="../">DeltaMM Web</a>
+	<nav>
+		<a href="../">Home</a>
+		<a href="../flash/">Flasher</a>
+		<a href="./" aria-current="page">Codeplug editor</a>
+	</nav>
+</header>
+<main class="wide">
+	<h1>Codeplug editor</h1>
+	<p class="note warn" id="sim-banner" hidden><strong>Practice mode.</strong> A pretend radio inside this page holds a
+	small invented codeplug and takes writes; nothing goes to a real radio. <a href="./">Leave practice mode</a>.</p>
+	<p class="note bad" id="no-serial" hidden>This browser has no Web Serial, so it cannot talk to the radio. Use Chrome or
+	Edge on a desktop computer. You can still open and edit image and QDMR files, or <a href="#sim">practise with a
+	pretend radio</a>.</p>
+	<div class="note info" id="serial-note">
+		<p>For the AnyTone AT-D878UVII with DeltaMM or the factory firmware. <strong>Switch the radio on normally</strong>
+		(not in update mode, no keys held) and connect its USB cable, then press <em>Read from radio</em>.</p>
+		<p>A radio running DeltaMM shows two serial ports: pick the first one, <em>DeltaMM data</em>. If the radio does
+		not answer, read again and pick the other port.</p>
+	</div>
+
+	<div class="toolbar" role="toolbar" aria-label="Codeplug">
+		<button type="button" id="read" class="primary">Read from radio</button>
+		<button type="button" id="write">Write to radio</button>
+		<span class="sep" aria-hidden="true"></span>
+		<button type="button" id="open">Open image</button>
+		<button type="button" id="save">Save image</button>
+		<span class="sep" aria-hidden="true"></span>
+		<button type="button" id="import">Import QDMR YAML</button>
+		<button type="button" id="export">Export QDMR YAML</button>
+		<span class="sep" aria-hidden="true"></span>
+		<button type="button" id="undo" title="Ctrl+Z">Undo</button>
+		<button type="button" id="redo" title="Ctrl+Y">Redo</button>
+		<input type="file" id="open-file" accept=".d878img" hidden>
+		<input type="file" id="import-file" accept=".yaml,.yml" hidden>
+	</div>
+
+	<div class="busy-line">
+		<progress id="progress" hidden></progress>
+		<span id="progress-text" class="muted"></span>
+		<button type="button" id="stop" class="danger" hidden>Stop</button>
+	</div>
+	<p id="status" class="note info" role="status" hidden></p>
+	<p id="changes" class="muted"></p>
+
+	<section id="start" class="card">
+		<h2>Start</h2>
+		<p>Read the radio's codeplug, or open an image file saved here before. Importing a QDMR YAML file needs a codeplug
+		first: the radio's own, so that the settings this editor does not cover stay as the radio has them.</p>
+		<p>Reading takes the tables first and then only the entries in use; writing sends only what changed.</p>
+		<p><a href="#sim">Practise with a pretend radio</a> to try the editor without a radio.</p>
+	</section>
+
+	<div id="editor" hidden>
+		<div id="tabs" class="tabs" role="tablist" aria-label="Codeplug parts"></div>
+		<div id="panel"></div>
+	</div>
+
+	<details class="log-box">
+		<summary>Log</summary>
+		<pre id="log" class="log"></pre>
+	</details>
+
+	<dialog id="confirm">
+		<form method="dialog">
+			<h2>Write to the radio?</h2>
+			<div id="confirm-body"></div>
+			<div class="dialog-actions">
+				<button value="cancel">Cancel</button>
+				<button value="write" class="primary">Write</button>
+			</div>
+		</form>
+	</dialog>
+</main>
+<footer class="site-footer">
+	MIT licensed. Contains no AnyTone code. <a href="https://github.com/deltamm-org/firmware">DeltaMM source</a>.
+</footer>
+</body>
+</html>
