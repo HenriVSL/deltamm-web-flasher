@@ -3,7 +3,9 @@
 A static site for the AnyTone AT-D878UVII running
 [DeltaMM](https://github.com/deltamm-org/firmware):
 
-- **Flasher** (`flash/`): backup of the radio's own data, then install
+- **Flasher** (`flash/`): backup of the radio's own data (a quick
+  calibration backup, or a complete one with the system area and the
+  codeplug as an editor image file), then install
   DeltaMM, or the factory firmware, through the boot loader's update mode
   (power on holding PTT and PF3), over Web Serial.
 - **Combiner**: published DeltaMM images ship with the SCT3258 baseband

@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Henri Lavikainen
 //
 // The flasher page (flash/index.html), step by step:
-//   1. browser check   2. backup over the programming protocol (radio on normally)
+//   1. browser check   2. backup over the programming protocol (radio on normally):
+//      a calibration backup (seconds) or a complete one with the codeplug (minutes)
 //   3. choose: a DeltaMM release (slot filled from the visitor's AnyTone file, or
 //      without it for testing only), the visitor's own build, or the factory firmware
 //   4. update mode (PTT + PF3 at power-on), connect, identify as D878UV2
@@ -17,7 +18,10 @@ import {
 	FACTORY_FILES, IMAGE_LOAD_ADDRESS, IMAGE_MAX_BYTES,
 } from "./combiner.js";
 import { UpdateClient, probeUpdateMode, EXPECTED_MODEL } from "./update.js";
-import { CpsClient, readBackup, makeBackupFile, backupFileName, loadBackupFile, rememberBackup, rememberedBackups, BACKUP_MODEL } from "./backup.js";
+import {
+	CpsClient, readBackupOfKind, makeBackupFile, backupFileNameOfKind, loadBackupFile, rememberBackup, rememberedBackups,
+	BACKUP_MODEL, CODEPLUG_FILE, D878UV2_PARTS, QUICK_PARTS,
+} from "./backup.js";
 import { SimRadio, makeSimImage, makeSimFactory, makeSimFactoryZip } from "./sim.js";
 import { looksLikeZip, writeZip } from "./zip.js";
 import { h, size, progressView } from "./dom.js";
@@ -36,7 +40,11 @@ const PART_LABELS = {
 	calibration: "calibration",
 	"calibration-markers": "calibration markers",
 	"system-area": "system area",
+	codeplug: "codeplug",
 };
+
+const KIND_LABELS = { quick: "Calibration backup", complete: "Complete backup" };
+const partBytes = (parts) => parts.reduce((n, p) => n + p.length, 0);
 
 const NOT_IN_UPDATE_MODE =
 	"The radio did not answer in update mode. If its display is lit, it is running normally: switch it off, then " +
@@ -52,6 +60,7 @@ const S = {
 	releases: [],
 	releasesError: null,
 	backup: null, // { backup, fileName, file, loaded }
+	backupKind: "complete", // "quick" (calibration, seconds) | "complete" (everything and the codeplug, minutes)
 	backupResult: null, // the last backup read, verified or not
 	backupSkipped: false,
 	choice: null, // "release" | "own" | "factory"
@@ -154,7 +163,7 @@ function summary(id) {
 	const change = (step) => (S.busy || stepIndex(S.step) >= stepIndex("install") ? null : h("button", { class: "small", onclick: () => go(step) }, "Change"));
 	const span = (text) => h("span", { class: "summary" }, text);
 	if (id === "check") return span("Web Serial available");
-	if (id === "backup") return [span(S.backup ? `Saved: ${S.backup.fileName}` : "Skipped"), change("backup")];
+	if (id === "backup") return [span(S.backup ? `${KIND_LABELS[S.backup.backup.kind] ?? "Backup"}: ${S.backup.fileName}` : "Skipped"), change("backup")];
 	if (id === "choose") return [span(S.plan?.label ?? ""), change("choose")];
 	if (id === "connect") return span(S.identity ? `${S.identity.model}, boot loader ${S.identity.version}` : "");
 	if (id === "install") return span("Written");
@@ -204,6 +213,16 @@ function confirmBox(text, buttonLabel, onConfirm, cls = "danger") {
 	return h("div", { class: "confirm-box" }, h("label", {}, box, h("span", {}, text)), h("div", { class: "actions" }, btn));
 }
 
+/// The reassurance shown in the backup and install steps.
+function safetyNote() {
+	return h("div", { class: "note info safety" },
+		h("p", {}, h("strong", {}, "The way back to the factory firmware is always there. "),
+			"The radio's own boot loader (the first 16 KB of its MCU flash, which provides update mode) is never written, neither by this page nor by DeltaMM. ",
+			"So update mode (hold ", h("strong", {}, "PTT + PF3"), " while switching the radio on) always remains, and from it you can install the factory firmware again."),
+		h("p", {}, "Calibration and radio information live in the radio's separate data flash. Installing firmware does not touch them; a backup protects them against anything else (a faulty tool, a repair, a mistake)."),
+	);
+}
+
 // ---------------------------------------------------------------- 1. browser check
 
 function renderCheck() {
@@ -228,12 +247,25 @@ function renderCheck() {
 function renderBackup() {
 	const remembered = Object.entries(rememberedBackups());
 	const result = S.backupResult;
+	const kind = (value, title, text) =>
+		h("label", { class: "choice" },
+			h("input", { type: "radio", name: "backup-kind", value, checked: S.backupKind === value, disabled: S.busy, onchange: () => { S.backupKind = value; render(); } }),
+			h("strong", {}, title), h("span", { class: "small muted" }, text));
 	return [
+		safetyNote(),
 		h("p", {}, "The radio keeps data that is unique to it: the RF calibration, the radio information (model, band limits, serial number) and the rest of its system area. Installing firmware does not write these, but if they are ever lost, only a backup brings them back."),
-		h("p", {}, h("strong", {}, "Switch the radio on normally"), " (factory firmware or DeltaMM, display lit), connect the USB cable, and click the button. Reading takes a few minutes (about 900 KB). The radio restarts when it is done."),
+		h("div", { class: "choices" },
+			kind("quick", "Calibration backup (seconds)",
+				`Radio information, calibration and its markers (${size(partBytes(QUICK_PARTS))}). Like \`dmm-radio backup --quick\`. Enough to restore what makes this radio unique.`),
+			kind("complete", "Complete backup (minutes)",
+				`Everything above, the whole system area (${size(partBytes(D878UV2_PARTS))} in all), and your codeplug (channels, zones, contacts, settings). The codeplug is stored in the backup as ${CODEPLUG_FILE}, an image file the codeplug editor opens.`),
+		),
+		h("p", {}, h("strong", {}, "Switch the radio on normally"), " (factory firmware or DeltaMM, display lit), connect the USB cable, and click the button. ",
+			S.backupKind === "quick" ? "Reading takes a few seconds." : "Reading takes a few minutes (about 900 KB, then the codeplug).",
+			" The radio restarts when it is done."),
 		remembered.length
 			? h("p", { class: "note info" }, "This browser remembers backups taken here: ",
-				remembered.map(([id, b]) => `radio ${id} on ${new Date(b.created).toLocaleString()} (${b.file})`).join("; "),
+				remembered.map(([id, b]) => `radio ${id}${b.kind ? ` (${KIND_LABELS[b.kind]?.toLowerCase() ?? b.kind})` : ""} on ${new Date(b.created).toLocaleString()} (${b.file})`).join("; "),
 				". Keep those files safe; you can also load one below.")
 			: null,
 		work(),
@@ -258,18 +290,28 @@ function renderBackup() {
 
 function backupReport({ backup, fileName, file, loaded }) {
 	const ok = backup.verified;
+	const cp = backup.codeplug;
+	const cpName = fileName.replace(/\.zip$/i, "") + "-codeplug.d878img";
 	return h("div", { class: `note ${ok ? "ok" : "bad"}` },
 		h("strong", {}, ok ? (loaded ? "Backup file checked." : "Backup saved.") : "The backup did not pass its checks."),
 		kv([
+			["Kind", backup.kind === "quick" ? "Calibration backup (radio information and calibration; no system area, no codeplug)" : "Complete backup (radio information, calibration, system area)"],
 			["Radio", `${backup.identity.model}, firmware ${backup.identity.version}`],
 			["Radio id", backup.radioId],
 			["Taken", backup.created.toLocaleString()],
 			["File", fileName],
+			backup.kind === "complete" ? ["Codeplug", cp ? `${CODEPLUG_FILE} in the backup, ${cp.rows} rows (${size(cp.rows * 16)})` : "not in this backup"] : null,
 			backup.problems.length ? ["Problems", backup.problems.join("; ")] : null,
 			backup.warnings.length ? ["Warnings", backup.warnings.join("; ")] : null,
 		]),
 		ok ? h("p", {}, loaded ? "" : "Your browser saved the file to its downloads folder. Keep it somewhere safe. It unpacks into dmm-radio's backup folder, too.") : h("p", {}, "Try again; if it keeps failing, the backup cannot be trusted."),
-		file ? h("div", { class: "actions" }, button("Download it again", () => download(fileName, file, "application/zip"))) : null,
+		cp ? h("p", {}, "Your codeplug is inside the backup as ", h("code", {}, CODEPLUG_FILE),
+			": the ", h("a", { href: "../codeplug/" }, "codeplug editor"), " opens it with Open image (unpack the zip first, or download the image alone here).") : null,
+		file || cp
+			? h("div", { class: "actions" },
+				file ? button("Download it again", () => download(fileName, file, "application/zip")) : null,
+				cp ? button("Download the codeplug image (.d878img)", () => download(cpName, cp.bytes)) : null)
+			: null,
 	);
 }
 
@@ -290,21 +332,31 @@ async function doBackup(area) {
 		const identity = await client.identify();
 		log(`Backup: ${identity.model}, firmware ${identity.version}`);
 		if (identity.model !== BACKUP_MODEL) throw new Error(`The radio reports model "${identity.model}". This page backs up and flashes only the AT-D878UVII (${BACKUP_MODEL}).`);
+		const kind = S.backupKind;
 		const progress = progressView("Reading");
+		const codeplugProgress = progressView("Reading the codeplug");
 		S.abort = new AbortController();
-		area.replaceChildren(progress.el, h("div", { class: "actions" }, h("button", { onclick: () => S.abort?.abort() }, "Stop")));
-		const backup = await readBackup(client, identity, {
+		const stop = h("div", { class: "actions" }, h("button", { onclick: () => S.abort?.abort() }, "Stop"));
+		area.replaceChildren(progress.el, stop);
+		log(`Backup: ${KIND_LABELS[kind].toLowerCase()}`);
+		const backup = await readBackupOfKind(client, identity, {
+			kind,
+			source: S.sim ? "practice radio" : "radio",
 			onPart: (name) => {
-				progress.setLabel(`Reading the ${PART_LABELS[name] ?? name}`);
+				if (name === "codeplug") area.replaceChildren(progress.el, codeplugProgress.el, stop);
+				else progress.setLabel(`Reading the ${PART_LABELS[name] ?? name}`);
 				log(`Backup: reading ${name}`);
 			},
 			onProgress: progress.update,
+			onCodeplugProgress: codeplugProgress.update,
 			signal: S.abort.signal,
 		});
+		if (backup.codeplug) log(`Backup: codeplug ${backup.codeplug.rows} rows`);
+		for (const w of backup.warnings) log(`Backup warning: ${w}`);
 		entered = false;
 		await client.leave().catch((e) => log(`Backup: ${e.message} (the data is complete)`));
 		const file = await makeBackupFile(backup);
-		const fileName = backupFileName(backup);
+		const fileName = backupFileNameOfKind(backup);
 		download(fileName, file, "application/zip");
 		rememberBackup(backup, fileName);
 		S.backupResult = { backup, fileName, file };
@@ -316,8 +368,9 @@ async function doBackup(area) {
 	} catch (e) {
 		if (entered) await client.leave().catch(() => {});
 		if (/failed: timeout/.test(e.message)) {
-			throw new Error(`${e.message}. The radio stopped answering. If it runs DeltaMM, it may not answer reads of the system area: back up with the factory firmware, or load an earlier backup.`);
+			throw new Error(`${e.message}. The radio stopped answering. If it runs DeltaMM, it may not answer reads of the system area: try the calibration backup, back up with the factory firmware, or load an earlier backup.`);
 		}
+		if (/stopped by you/.test(e.message)) throw new Error("Backup stopped by you. Nothing was saved.");
 		throw e;
 	} finally {
 		await link.close();
@@ -677,6 +730,7 @@ async function identifyAndContinue() {
 function renderInstall() {
 	const p = S.plan;
 	return [
+		safetyNote(),
 		kv([
 			["Radio", `${S.identity?.model}, boot loader ${S.identity?.version}`],
 			["Firmware", p.label],

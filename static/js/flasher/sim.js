@@ -7,12 +7,14 @@
 // stand-ins for a DeltaMM release image and an AnyTone firmware .zip, so the
 // whole flow can be clicked through without a radio and without AnyTone's
 // files. None of the synthetic bytes are AnyTone's: they come from a seeded
-// pseudo-random generator.
+// pseudo-random generator. Its codeplug (for the complete backup) is the
+// codeplug editor's practice codeplug (codeplug/fakeradio.js).
 
 import { ascii, crc32, equal, le16, le32, putLe32, sha256, sleep } from "../bytes.js";
 import { FakeLink } from "../serial.js";
 import { IMAGE_LOAD_ADDRESS, IMAGE_MAX_BYTES, SLOT_BYTES, SLOT_CAPACITY, SLOT_HEADER_BYTES, SLOT_MAGIC, SLOT_VERSION } from "./combiner.js";
 import { writeZip } from "./zip.js";
+import { sampleImage } from "../codeplug/fakeradio.js";
 
 /// Deterministic pseudo-random bytes (xorshift32).
 export function pseudoRandom(length, seed = 1) {
@@ -119,10 +121,18 @@ export class SimRadio {
 	flash = new Uint8Array(IMAGE_MAX_BYTES).fill(0xff);
 	highest = 0;
 	#requests = 0;
+	#codeplug = null;
 
-	constructor(options = {}) {
+	/// options.codeplug: a CodeplugImage the radio holds (default: the
+	/// practice codeplug, made on first use). Unheld rows read as 0xFF.
+	constructor({ codeplug = null, ...options } = {}) {
 		Object.assign(this, options);
+		this.#codeplug = codeplug;
 		this.system = makeSystemArea(options.serial ?? "SIM0000000000001");
+	}
+
+	get codeplug() {
+		return (this.#codeplug ??= sampleImage());
 	}
 
 	/// A Link to this radio, as SerialLink.open would give for a real one.
@@ -209,7 +219,12 @@ export class SimRadio {
 			reply.set(data.subarray(1, 6), 1);
 			const at = address - SYSTEM_BASE;
 			if (at >= 0 && at + length <= SYSTEM_BYTES) reply.set(this.system.subarray(at, at + length), 6);
-			else reply.fill(0xff, 6, 6 + length);
+			else {
+				for (let i = 0; i < length; i++) {
+					const row = this.codeplug.rows.get((address + i) - ((address + i) % 16));
+					reply[6 + i] = row ? row[(address + i) % 16] : 0xff;
+				}
+			}
 			let sum = 0;
 			for (let i = 1; i < 6 + length; i++) sum = (sum + reply[i]) & 0xff;
 			reply[6 + length] = sum;
