@@ -3,7 +3,8 @@
 //
 // The codeplug editor page: reading and writing the radio, image and QDMR
 // files, the tables and undo. codeplug/#sim swaps the serial port for a
-// practice radio in the page (fakeradio.js).
+// practice radio in the page (fakeradio.js); codeplug/#sim-factory makes it
+// rewrite whole flash blocks on a write, as the factory firmware does.
 
 import { download } from "../bytes.js";
 import { knownPorts, requestPort, SerialLink, serialSupported } from "../serial.js";
@@ -18,11 +19,11 @@ import * as L from "./layout.js";
 import {
 	addEntry, changes, CONTACT_TYPES, decode, deleteEntry, encode, maxOf, MODES, POWERS, toneConflict,
 } from "./model.js";
-import { describeRows, overlay, readCodeplug, writeCodeplug, writePlan } from "./plan.js";
+import { describeRows, overlay, readCodeplug, writeCodeplug, writePlan, writeSummary } from "./plan.js";
 import { AbortedError, ProgrammingSession } from "./protocol.js";
 import { exportQdmr, importQdmr } from "./qdmr.js";
 
-const SIM = location.hash === "#sim";
+const SIM = location.hash === "#sim" || location.hash === "#sim-factory";
 const state = {
 	base: null, // CodeplugImage the model was decoded from
 	origin: null, // "radio": base is what this radio holds; "file": an image file
@@ -33,7 +34,7 @@ const state = {
 	busy: false,
 	abort: null,
 	port: null,
-	fake: SIM ? new FakeRadio({ delayMs: 0 }) : null,
+	fake: SIM ? new FakeRadio({ delayMs: 0, blockRewrite: location.hash === "#sim-factory" ? "factory" : "deltamm" }) : null,
 	selected: {}, // tab part -> selected entry (for member editors)
 };
 
@@ -57,7 +58,7 @@ function progress(done, total, phase) {
 	p.hidden = false;
 	p.max = total || 1;
 	p.value = done;
-	const what = { tables: "Reading tables", entries: "Reading entries", check: "Checking the radio", write: "Writing" }[phase] ?? phase;
+	const what = { tables: "Reading tables", entries: "Reading entries", blocks: "Reading the blocks to rewrite", write: "Writing" }[phase] ?? phase;
 	// Stopping between rows would leave related tables out of step.
 	$("#stop").hidden = !state.busy || phase === "write";
 	$("#progress-text").textContent = `${what}: ${done} / ${total} rows`;
@@ -285,11 +286,15 @@ async function writeRadio() {
 		status("Nothing to write: the radio already holds this codeplug.", "ok");
 		return;
 	}
-	if (!(await confirmWrite(rows))) return;
+	if (!(await confirmWrite(rows, writeSummary(image, base, rows)))) return;
 	status("Writing the radio…");
 	try {
-		await withRadio((session) => writeCodeplug(session, image, base, rows, { onProgress: progress }));
-		log(`Wrote ${rows.length} rows.`);
+		const t0 = Date.now();
+		const done = await withRadio((session) => writeCodeplug(session, image, base, rows, { onProgress: progress }));
+		log(
+			`Wrote ${done.written.length} rows (${rows.length} changed) in ${done.blocks.length} block${done.blocks.length === 1 ? "" : "s"} ` +
+				`of 128 KB in ${((Date.now() - t0) / 1000).toFixed(1)} s.`,
+		);
 		image.meta = { ...base.meta };
 		load(image, "radio");
 		status("Written. The radio restarts to use the new codeplug; give it a few seconds.", "ok");
@@ -302,13 +307,29 @@ async function writeRadio() {
 	}
 }
 
-function confirmWrite(rows) {
+function confirmWrite(rows, plan) {
 	const d = $("#confirm");
 	const summary = changeText(changes(state.model)) || "the codeplug from the file";
+	const n = plan.blocks.length;
+	const blocks = n === 1 ? "the 128 KB flash block they are in" : `the ${n} flash blocks of 128 KB they are in`;
 	$("#confirm-body").replaceChildren(
 		h("p", {}, `Write to the radio: ${summary}.`),
-		h("p", {}, `${rows.length} rows of 16 bytes change (${describeRows(rows)}). Nothing else is sent.`),
-		h("p", { class: "muted" }, "Keep the radio on and the cable in until it is done. Before writing, the radio is checked to still hold what was read."),
+		h("p", {}, `${rows.length} rows of 16 bytes change (${describeRows(rows)}).`),
+		h(
+			"p",
+			{},
+			`Every row that holds data in ${blocks} is sent again with them: ${plan.known} rows the editor holds, ` +
+				"plus any other rows the radio holds there. The factory firmware rewrites a whole 128 KB block when it is written to " +
+				"and keeps only the rows sent in that session, so the rest of the block would otherwise be erased; " +
+				"DeltaMM does not need this but accepts it.",
+		),
+		h(
+			"p",
+			{ class: "muted" },
+			`First ${plan.blockReads} rows are read (the whole block${n === 1 ? "" : "s"}, about ${Math.ceil(plan.blockReads / 1000)} s) ` +
+				"and checked to still hold what was read before; nothing is written if they do not. " +
+				"Keep the radio on and the cable in until it is done.",
+		),
 	);
 	d.showModal();
 	return new Promise((resolve) => {
@@ -336,7 +357,7 @@ async function openImage(file) {
 		const img = CodeplugImage.parse(new Uint8Array(await file.arrayBuffer()));
 		if (img.meta.model && img.meta.model !== L.MODEL) throw new Error(`the image is of a ${img.meta.model}, not an AT-D878UVII`);
 		load(img, "file");
-		status(`Opened ${file.name}. Writing it reads the radio first and writes only what differs.`, "ok");
+		status(`Opened ${file.name}. Writing it reads the radio first and writes what differs, with the rest of each flash block it falls in.`, "ok");
 	} catch (e) {
 		failed(e, `Cannot open ${file.name}`);
 	}

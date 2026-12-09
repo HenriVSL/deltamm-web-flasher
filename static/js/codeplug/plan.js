@@ -4,9 +4,14 @@
 // What to read and what to write. A read takes the fixed blocks and every
 // bitmap first, then only the entries the bitmaps mark in use, as QDMR does,
 // so a sparse codeplug reads in seconds rather than reading the whole flash.
-// A write sends only the 16-byte rows that differ from what the radio holds,
-// in rising address order (DeltaMM's writer requires it), and never outside
-// the codeplug's ranges.
+// A write starts from the 16-byte rows that differ from what the radio
+// holds, but sends every row that holds data in each 128 KB flash block
+// those rows fall in: the factory firmware starts a block it is written to
+// afresh and keeps only the rows written to it in that session (seen on a
+// real radio: one renamed channel erased every other channel of its block).
+// DeltaMM copies the rest of a block itself, so it does not need this, but
+// takes it the same. Rows go in rising address order (DeltaMM's writer
+// requires it) and never outside the codeplug's ranges.
 
 import { hexAddress } from "../bytes.js";
 import { CodeplugImage } from "./image.js";
@@ -76,8 +81,9 @@ export async function readCodeplug(session, { onProgress = () => {} } = {}) {
 	return image;
 }
 
-/// The rows to write so the radio holds @p image where it held @p base:
-/// rising addresses, each checked against the codeplug's write ranges.
+/// The rows that change so the radio holds @p image where it held @p base:
+/// rising addresses, each checked against the codeplug's write ranges. The
+/// write itself sends more: see writeCodeplug().
 export function writePlan(image, base) {
 	const rows = image.changedRows(base);
 	for (const a of rows) {
@@ -86,34 +92,103 @@ export function writePlan(image, base) {
 	return rows;
 }
 
-/// Writes @p rows of @p image through an entered session. Before writing,
-/// rows the radio should still hold as in @p base are read back and compared,
-/// so a radio changed since it was read (or another radio) is not
-/// overwritten. Then the rows, rising; then "END".
-export async function writeCodeplug(session, image, base, rows, { onProgress = () => {} } = {}) {
-	const check = rows.filter((a) => base.has(a, L.ROW));
-	const total = check.length + rows.length;
-	let done = 0;
-	for (const a of check) {
-		const now = await session.readRow(a);
-		const was = base.get(a, L.ROW);
-		if (now.some((x, i) => x !== was[i])) {
-			throw new PlanError(
-				`the radio's codeplug at ${hexAddress(a)} is not what was read before: read the radio again before writing`,
-			);
-		}
-		onProgress(++done, total, "check");
+/// The 128 KB flash blocks @p rows fall in, rising.
+export function touchedBlocks(rows) {
+	const blocks = new Set(rows.map((a) => a - (a % L.BLOCK_BYTES)));
+	return [...blocks].sort((a, b) => a - b);
+}
+
+/// Every row of @p block that may be written: the whole block but its last
+/// row, which holds DeltaMM's copy markers (layout.rowWritable).
+export function blockRows(block) {
+	const out = [];
+	for (let a = block; a < block + L.BLOCK_BYTES; a += L.ROW) if (L.rowWritable(a)) out.push(a);
+	return out;
+}
+
+/// Rows read per touched block before a write.
+export const BLOCK_ROWS = (L.BLOCK_BYTES - L.ROW) / L.ROW;
+
+const erased = (row) => row.every((x) => x === 0xff);
+const sameRow = (a, b) => a.every((x, i) => x === b[i]);
+
+/// What a write of @p rows (writePlan) involves, for the confirmation:
+/// {changed, blocks, blockReads, known}. known is how many rows the write
+/// re-sends of those the editor holds; rows of the same blocks that only
+/// the radio holds come on top, and are known after the blocks are read.
+export function writeSummary(image, base, rows) {
+	const blocks = touchedBlocks(rows);
+	const changed = new Set(rows);
+	let known = 0;
+	for (const a of image.addresses()) {
+		if (!blocks.includes(a - (a % L.BLOCK_BYTES)) || !L.rowWritable(a)) continue;
+		if (changed.has(a) || !erased(image.rows.get(a))) known++;
 	}
-	let last = -1;
+	return { changed: rows.length, blocks, blockReads: blocks.length * BLOCK_ROWS, known };
+}
+
+/// The rows a session writes, given @p radio (Map address -> row) holding
+/// every writable row of each block in @p blocks as just read: per block,
+/// the row of @p image where it holds one, otherwise the radio's own row.
+/// Rows erased (0xFF) in both are left out: an erased block reads 0xFF
+/// anyway, and a row the edit erases is still written, since DeltaMM would
+/// otherwise keep its old contents. Returns [[address, data]], rising.
+export function blockWriteList(image, radio, blocks) {
+	const out = [];
+	for (const block of [...blocks].sort((a, b) => a - b)) {
+		for (const a of blockRows(block)) {
+			const now = radio.get(a);
+			if (!now) throw new PlanError(`the radio's row at ${hexAddress(a)} was not read`);
+			const want = image.rows.get(a) ?? now;
+			if (erased(want) && erased(now)) continue;
+			out.push([a, want]);
+		}
+	}
+	return out;
+}
+
+/// Writes @p image through an entered session, where @p rows (writePlan)
+/// are the rows that change. Before any write, every block those rows fall
+/// in is read whole from the radio, and each row the editor read before
+/// (@p base) is compared with it, so a radio changed since it was read (or
+/// another radio) is not overwritten. Then every row holding data in those
+/// blocks (blockWriteList), rising; then "END". No write is retried; a write
+/// that fails leaves the session for abandon() (ProgrammingSession.end()).
+/// @p onProgress(done, total, phase): phase "blocks" counts rows read,
+/// "write" rows written. Resolves with {blocks, written}.
+export async function writeCodeplug(session, image, base, rows, { onProgress = () => {} } = {}) {
 	for (const a of rows) {
+		if (!L.rowWritable(a)) throw new PlanError(`refusing to write outside the codeplug: ${hexAddress(a)}`);
+	}
+	const blocks = touchedBlocks(rows);
+	const radio = new Map();
+	const reads = blocks.length * BLOCK_ROWS;
+	let done = 0;
+	for (const block of blocks) {
+		for (const a of blockRows(block)) {
+			const now = await session.readRow(a);
+			if (base.has(a, L.ROW) && !sameRow(now, base.get(a, L.ROW))) {
+				throw new PlanError(
+					`the radio's codeplug at ${hexAddress(a)} is not what was read before: read the radio again before writing`,
+				);
+			}
+			radio.set(a, now);
+			onProgress(++done, reads, "blocks");
+		}
+	}
+	const list = blockWriteList(image, radio, blocks);
+	let last = -1;
+	done = 0;
+	for (const [a, data] of list) {
 		if (a <= last) throw new PlanError("rows must be written in rising order");
 		if (!L.rowWritable(a)) throw new PlanError(`refusing to write outside the codeplug: ${hexAddress(a)}`);
-		await session.writeRow(a, image.get(a, L.ROW));
+		await session.writeRow(a, data);
 		last = a;
-		onProgress(++done, total, "write");
+		onProgress(++done, list.length, "write");
 	}
 	session.writesComplete = true;
 	if (!(await session.leave({ strict: true }))) throw new ProtocolError("the radio did not confirm the write");
+	return { blocks, written: list.map(([a]) => a) };
 }
 
 /// For an image that did not come from this radio (a file): @p radio is a
