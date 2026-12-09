@@ -27,3 +27,17 @@ Notes:
   selection, general and extended settings).
 - In loader mode the radio has its own USB serial name; give `dmm-radio`
   no `--port` across a restart into the loader.
+
+## DeltaMM loader updates from the page's code (same evening)
+
+| Step | Result |
+| --- | --- |
+| `loader-info` on DeltaMM 0.25.0 with the loader | Image confirmed, previous kept |
+| Update to 0.26.0-loader-1, slot image filled from AnyTone's zip in JS, trial | No keys: restart into the loader, 51 chunks committed in 6.4 s, swap, DeltaMM 0.26.0 running on trial, 35 s in all |
+| Start-up of the trial image | `baseband: running`; trial start 2 of 3 |
+| Rollback | 28 s; DeltaMM 0.25.0 back, confirmed, frequency offset kept |
+| `dmm-radio check-backup`, codeplug read | Radio data matches the backup; codeplug identical to the first read |
+
+Not yet tried: the page itself in Chrome (port picking across the restarts
+into and out of the loader), and a first install with the loader from the
+page's composition (the earlier 987 KB set came from `dmm-radio prepare`).
