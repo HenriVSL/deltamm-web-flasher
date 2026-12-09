@@ -52,6 +52,11 @@ jobs:
         run: |
           ARM_GNU_TOOLCHAIN=~/arm-gnu-toolchain cmake --preset fw-d878uv2-release
           cmake --build --preset fw-d878uv2-release
+          # DeltaMM's loader, where the branch has it (keyless updates from the page)
+          if grep -q '"fw-d878uv2-loader"' CMakePresets.json; then
+            ARM_GNU_TOOLCHAIN=~/arm-gnu-toolchain cmake --preset fw-d878uv2-loader
+            cmake --build --preset fw-d878uv2-loader
+          fi
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -64,7 +69,12 @@ jobs:
           image=$(node tools/find_image.mjs deltamm/build/fw-d878uv2-release)
           echo "image: $image"
           commit_url="https://github.com/$REPO/commit/$(git -C deltamm rev-parse HEAD)"
-          node tools/import_firmware.mjs "$image" --version "$VERSION" --notes "$NOTES" --commit "$commit_url"
+          loader_args=()
+          parts=deltamm/build/fw-d878uv2-loader/boards/anytone_d878uv2
+          if [ -f "$parts/deltamm_loader_slot.bin" ]; then
+            loader_args=(--slot "$parts/deltamm_loader_slot.bin" --stub "$parts/dmm_stub.bin" --loader "$parts/dmm_loader.bin")
+          fi
+          node tools/import_firmware.mjs "$image" "${loader_args[@]}" --version "$VERSION" --notes "$NOTES" --commit "$commit_url"
           npm test
       - name: Propose the release
         env:
