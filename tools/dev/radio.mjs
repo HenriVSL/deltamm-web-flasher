@@ -98,12 +98,13 @@ async function withSession(fn) {
 }
 
 const progress = (label) => {
-	let last = -1;
-	return (done, total) => {
+	let last = -1, lastPhase;
+	return (done, total, phase) => {
 		const pct = Math.floor((100 * done) / total);
+		if (phase !== lastPhase) [last, lastPhase] = [-1, phase];
 		if (pct !== last && pct % 10 === 0) {
 			last = pct;
-			log(`  ${label} ${pct} %`);
+			log(`  ${label}${phase ? ` (${phase})` : ""} ${pct} %`);
 		}
 	};
 };
@@ -220,9 +221,10 @@ const commands = {
 		ch.name = (oldName.slice(0, 11) + " WEB").slice(0, 16);
 		const edited = encode(m, original.clone());
 		const rows = writePlan(edited, original);
-		log(`channel 1 "${oldName}" -> "${ch.name}": ${rows.length} rows`);
+		log(`channel 1 "${oldName}" -> "${ch.name}": ${rows.length} rows change`);
 		await waitForCps(30);
-		await withSession((s) => writeCodeplug(s, edited, original, rows));
+		const done = await withSession((s) => writeCodeplug(s, edited, original, rows, { onProgress: progress("write") }));
+		log(`wrote ${done.written.length} rows in ${done.blocks.length} block(s): ${done.blocks.map((b) => b.toString(16)).join(", ")}`);
 		log("written; waiting for the radio to restart");
 		await waitForCps(30);
 		const after = await withSession((s) => readCodeplug(s, { onProgress: progress("read back") }));
@@ -236,7 +238,8 @@ const commands = {
 		const restored = encode(m3, after.clone());
 		const rows2 = writePlan(restored, after);
 		await waitForCps(30);
-		await withSession((s) => writeCodeplug(s, restored, after, rows2));
+		const done2 = await withSession((s) => writeCodeplug(s, restored, after, rows2, { onProgress: progress("restore") }));
+		log(`restore: wrote ${done2.written.length} rows (${rows2.length} change)`);
 		await waitForCps(30);
 		await waitForCps(30);
 		const final = await withSession((s) => readCodeplug(s));

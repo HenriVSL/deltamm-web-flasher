@@ -5,7 +5,11 @@
 // answers the programming protocol over a FakeLink (serial.js) the way
 // DeltaMM does, holds a small invented codeplug and takes writes under the
 // same rules as DeltaMM's codeplug writer (inside the codeplug ranges, in
-// rising order).
+// rising order). What a write does to the rest of its 128 KB block follows
+// blockRewrite: "deltamm" keeps the rows not written (DeltaMM copies them
+// from the block's valid copy); "factory" erases them at "END", as the
+// factory firmware does: a block written to keeps only the rows written to
+// it in that session.
 
 import { FakeLink } from "../serial.js";
 import { CodeplugImage } from "./image.js";
@@ -76,8 +80,11 @@ export function sampleImage() {
 /// A practice radio. memory: CodeplugImage; unheld rows read as 0xFF, like
 /// erased flash.
 export class FakeRadio {
-	constructor({ memory = sampleImage(), model = L.MODEL, version = "V100", delayMs = 0 } = {}) {
+	constructor({ memory = sampleImage(), model = L.MODEL, version = "V100", delayMs = 0, blockRewrite = "deltamm" } = {}) {
+		if (!["deltamm", "factory"].includes(blockRewrite)) throw new Error(`unknown blockRewrite ${blockRewrite}`);
 		this.memory = memory;
+		this.blockRewrite = blockRewrite;
+		this.sessionWrites = new Set(); // rows written since PROGRAM
 		this.model = model;
 		this.version = version;
 		this.delayMs = delayMs;
@@ -107,6 +114,7 @@ export class FakeRadio {
 				this.program = true;
 				this.buffer = [];
 				this.lastPage = -1;
+				this.sessionWrites.clear();
 				this.sessions++;
 				link.feed(Uint8Array.of(0x51, 0x58, ACK));
 			}
@@ -150,6 +158,7 @@ export class FakeRadio {
 			if (ok) {
 				this.memory.rows.set(address, Uint8Array.from(c.slice(6, 22)));
 				this.writes.push(address);
+				this.sessionWrites.add(address);
 			}
 			c.length = 0;
 			link.feed(Uint8Array.of(ok ? ACK : 0x15));
@@ -159,11 +168,22 @@ export class FakeRadio {
 			else if (c.length === want.length) {
 				c.length = 0;
 				this.program = false;
+				if (this.blockRewrite === "factory") this.rewriteBlocks();
 				link.feed(Uint8Array.of(ACK));
 			}
 		} else {
 			c.length = 0;
 		}
+	}
+
+	// The factory firmware at "END": each block written to holds only the
+	// rows written to it in the session; the rest reads 0xFF.
+	rewriteBlocks() {
+		const blocks = new Set([...this.sessionWrites].map((a) => a - (a % L.BLOCK_BYTES)));
+		for (const a of [...this.memory.rows.keys()]) {
+			if (blocks.has(a - (a % L.BLOCK_BYTES)) && !this.sessionWrites.has(a)) this.memory.rows.delete(a);
+		}
+		this.sessionWrites.clear();
 	}
 
 	// DeltaMM's writer: codeplug ranges, first block of a pair, rising pages.

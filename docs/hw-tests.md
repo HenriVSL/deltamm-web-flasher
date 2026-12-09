@@ -42,7 +42,9 @@ as the way back.
       zones, contacts and roaming entries match QDMR's read.
 - [ ] Export QDMR YAML; open it in QDMR 0.15.1: same content.
 - [ ] Change one channel name and one frequency; Write. The summary
-      lists only those rows. Read again (and with QDMR): only that changed.
+      lists only those rows as changed and says how many rows of their
+      128 KB blocks are sent again. Read again (and with QDMR): only that
+      changed.
 - [ ] Add a channel to a zone, add a contact, delete a contact no channel
       uses; write; read back with QDMR: tables consistent, DeltaMM shows
       the contact name on a call.
@@ -50,4 +52,8 @@ as the way back.
 - [ ] Interrupt a write (unplug): the radio keeps the old codeplug
       (DeltaMM's copy-per-block writer).
 - [ ] Factory firmware: read only first, compare with the CPS/QDMR. Write
-      a one-field change only after the read matches.
+      a one-field change only after the read matches. It rewrites every
+      128 KB block written to and keeps only the rows sent in that session
+      (a one-row write once erased the rest of the channel block): read
+      back every row of the touched block, all unchanged but the edit
+      (`tools/dev/radio.mjs edit-test`).
