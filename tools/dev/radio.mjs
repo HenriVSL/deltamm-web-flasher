@@ -148,14 +148,18 @@ async function flash() {
 	const deadline = Date.now() + Number(opt("--wait") ?? 0) * 1000;
 	let link;
 	let shown = false;
+	let silent = null; // a radio that did not answer: wait for it to go away
 	for (;;) {
 		const ports = radioPorts();
-		if (ports.length === 1) {
+		if (silent && !ports.some((p) => p.device === silent)) silent = null;
+		if (ports.length === 1 && !silent) {
 			try {
 				link = NodeSerialLink.open(ports[0].device);
 				if (await probeUpdateMode(link, { attempts: 2 })) break;
 				await link.close();
 				link = null;
+				silent = ports[0].device;
+				log("the radio is switched on normally: switch it off and on again in update mode");
 			} catch {
 				link = null;
 			}
