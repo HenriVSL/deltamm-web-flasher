@@ -16,6 +16,10 @@ export const IMAGE_LOAD_ADDRESS = 0x08004000;
 export const IMAGE_LIMIT_ADDRESS = 0x080f5800;
 export const IMAGE_MAX_BYTES = IMAGE_LIMIT_ADDRESS - IMAGE_LOAD_ADDRESS;
 
+// The image info block DeltaMM images carry after the vector table ("DMMI", kind, base, end, version).
+const INFO_AT = 0x150;
+const INFO_MAGIC = 0x494d4d44;
+
 /// The slot (docs/boot-slot.md, format version 1).
 export const SLOT_MAGIC = ascii("DMM-SCT3258-BOOT");
 export const SLOT_VERSION = 1;
@@ -122,6 +126,11 @@ export function checkImage(image) {
 	const reset = le32(image, 4);
 	if (stack < 0x20000000 || stack > 0x20018000 || (stack & 7) !== 0) {
 		return `the image's initial stack pointer ${hexAddress(stack)} is not in RAM`;
+	}
+	// An image with an info block (docs: DeltaMM's docs/loader.md) names the
+	// address it is linked for: an image for the loader's slot must not go here.
+	if (image.length >= INFO_AT + 16 && le32(image, INFO_AT) === INFO_MAGIC && le32(image, INFO_AT + 8) !== IMAGE_LOAD_ADDRESS) {
+		return `the image is linked for ${hexAddress(le32(image, INFO_AT + 8))}, not 0x08004000 (an image for DeltaMM's loader slot: use the update over USB)`;
 	}
 	const end = IMAGE_LOAD_ADDRESS + image.length;
 	const target = (reset & ~1) >>> 0;

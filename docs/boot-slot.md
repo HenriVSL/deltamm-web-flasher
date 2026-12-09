@@ -57,3 +57,12 @@ size and SHA-256, taken with the slot empty. The page checks both before
 it fills the slot, and checks the filled image (stack pointer in RAM,
 reset handler inside the image, size below the radio data at
 0x080F5800) before flashing it to 0x08004000.
+
+A release's images for DeltaMM's loader (`loader` in `data/releases.json`)
+work the same way: the app for the loader's slot carries the empty slot and
+is filled in the browser, both for an update over USB and before the page
+composes the first-install image (stub, app, loader). The stub and the
+loader never carry the slot. No CRC over the app is stored in it, so
+filling the slot needs nothing else: the CRCs the loader checks are taken
+when the image is uploaded, and the first-install image's only stored
+CRC-32 is the loader's own, appended after the loader.

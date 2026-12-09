@@ -10,7 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256 } from "../static/js/bytes.js";
 import { fillSlot } from "../static/js/flasher/combiner.js";
-import { makeSimImage, pseudoRandom } from "../static/js/flasher/sim.js";
+import { SLOT_MAGIC } from "../static/js/flasher/combiner.js";
+import { makeSimImage, makeSimLoaderImage, makeSimSlotImage, makeSimStub, pseudoRandom } from "../static/js/flasher/sim.js";
 
 const TOOL = new URL("../tools/import_firmware.mjs", import.meta.url).pathname;
 
@@ -104,6 +105,82 @@ test("--check validates without changing anything", async (t) => {
 	assert.equal(r.status, 1);
 	assert.match(r.stderr, /SHA-256 .* differs/);
 	assert.equal(readFileSync(join(root, "data", "releases.json"), "utf8"), listBefore, "the list is unchanged");
+});
+
+function loaderFiles(root, { slot = makeSimSlotImage({ version: "3.0.0" }), stub = makeSimStub({ version: "3.0.0" }), loader = makeSimLoaderImage({ version: "3.0.0" }) } = {}) {
+	const paths = { slot: join(root, "slot.bin"), stub: join(root, "stub.bin"), loader: join(root, "loader.bin") };
+	writeFileSync(paths.slot, slot);
+	writeFileSync(paths.stub, stub);
+	writeFileSync(paths.loader, loader);
+	return { paths, args: ["--slot", paths.slot, "--stub", paths.stub, "--loader", paths.loader], slot, stub, loader };
+}
+
+test("imports a release with its loader files (format 2), reading a format-1 list", async (t) => {
+	const root = site(); // a format-1 list
+	t.after(() => rmSync(root, { recursive: true }));
+	assert.equal(run(root, makeSimImage({ seed: 2 }), "--version", "2.9.0").status, 0);
+	const files = loaderFiles(root);
+	const image = makeSimImage();
+	const r = run(root, image, "--version", "3.0.0", "--date", "2026-12-09", ...files.args);
+	assert.equal(r.status, 0, r.stderr);
+	assert.match(r.stdout, /slot: firmware\/d878uv2\/DeltaMM_3\.0\.0_slot\.bin/);
+	const list = JSON.parse(readFileSync(join(root, "data", "releases.json"), "utf8"));
+	assert.equal(list.format, 2);
+	assert.deepEqual(list.releases[0].loader, {
+		slot: { file: "firmware/d878uv2/DeltaMM_3.0.0_slot.bin", size: files.slot.length, sha256: await sha256(files.slot) },
+		stub: { file: "firmware/d878uv2/DeltaMM_3.0.0_stub.bin", size: files.stub.length, sha256: await sha256(files.stub) },
+		loader: { file: "firmware/d878uv2/DeltaMM_3.0.0_loader.bin", size: files.loader.length, sha256: await sha256(files.loader) },
+	});
+	assert.equal(list.releases[1].loader, undefined, "the older release has none");
+	for (const part of ["slot", "stub", "loader"]) {
+		assert.deepEqual(new Uint8Array(readFileSync(join(root, `firmware/d878uv2/DeltaMM_3.0.0_${part}.bin`))), files[part]);
+	}
+	const check = spawnSync(process.execPath, [TOOL, "--check", "--root", root], { encoding: "utf8" });
+	assert.equal(check.status, 0, check.stderr);
+	assert.match(check.stdout, /ok .*slot file of DeltaMM 3\.0\.0/);
+	assert.match(check.stdout, /ok .*loader file of DeltaMM 3\.0\.0/);
+	// A changed loader file fails the check.
+	const changed = files.loader.slice();
+	changed[500] ^= 1;
+	writeFileSync(join(root, "firmware/d878uv2/DeltaMM_3.0.0_loader.bin"), changed);
+	const bad = spawnSync(process.execPath, [TOOL, "--check", "--root", root], { encoding: "utf8" });
+	assert.equal(bad.status, 1);
+	assert.match(bad.stderr, /FAIL .*loader file of DeltaMM 3\.0\.0.*SHA-256/);
+	// Loose files are checked as what their info block says.
+	const loose = spawnSync(process.execPath, [TOOL, "--check", "--root", root, files.paths.slot, files.paths.stub], { encoding: "utf8" });
+	assert.equal(loose.status, 0, loose.stderr);
+	assert.match(loose.stdout, /a slot image, not listed/);
+	assert.match(loose.stdout, /a stub image, not listed/);
+});
+
+test("loader files: refusals", (t) => {
+	const root = site();
+	t.after(() => rmSync(root, { recursive: true }));
+	const filledSlot = fillSlot(makeSimSlotImage({ version: "3.0.0" }), pseudoRandom(2048, 1));
+	const markedStub = makeSimStub();
+	markedStub.set(SLOT_MAGIC, 0x400);
+	const markedLoader = makeSimLoaderImage();
+	markedLoader.set(SLOT_MAGIC, 0x800);
+	const cases = [
+		[{ slot: filledSlot }, /--slot .*already holds.*DMM_STOCK_FIRMWARE/],
+		[{ slot: makeSimSlotImage({ slotAt: null }) }, /--slot .*no boot slot/],
+		[{ slot: makeSimImage() }, /--slot .*no image info block/],
+		[{ stub: markedStub }, /--stub .*marker occurs in the stub/],
+		[{ loader: markedLoader }, /--loader .*marker occurs in the loader/],
+		[{ stub: makeSimLoaderImage() }, /--stub .*another kind/],
+	];
+	for (const [parts, message] of cases) {
+		const r = run(root, makeSimImage(), "--version", "3.0.0", ...loaderFiles(root, parts).args);
+		assert.equal(r.status, 1, String(message));
+		assert.match(r.stderr, message);
+	}
+	const some = loaderFiles(root);
+	assert.match(run(root, makeSimImage(), "--version", "3.0.0", "--slot", some.paths.slot).stderr, /go together/);
+	// A slot image or a stub is no plain image.
+	assert.match(run(root, makeSimSlotImage(), "--version", "3.0.0").stderr, /linked for 0x08005000/);
+	assert.match(run(root, makeSimStub(), "--version", "3.0.0").stderr, /not a plain image|no boot slot/);
+	assert.equal(JSON.parse(readFileSync(join(root, "data", "releases.json"), "utf8")).releases.length, 0);
+	assert.ok(!existsSync(join(root, "firmware")));
 });
 
 test("find_image prints the image path in a build folder", (t) => {

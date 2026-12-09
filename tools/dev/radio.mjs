@@ -13,9 +13,21 @@
 //   radio.mjs flash --release <version> --factory <AnyTone .zip|.CDD>
 //   radio.mjs flash --factory-only <AnyTone .zip|.CDD>
 //   radio.mjs flash --bin <image.bin> [--factory <file>]
+//   radio.mjs flash --release <version> --with-loader --factory <file>   first install with DeltaMM's loader
+// With DeltaMM's loader installed (no keys; loader.js):
+//   radio.mjs update <slot image|--release <version>> [--factory <AnyTone .zip|.CDD>] [--keep] [--no-boot]
+//                                           fill the boot slot, restart into the loader, upload,
+//                                           commit as a trial (default: only confirm keeps it)
+//                                           or --keep (it confirms itself after 60 s), wait for it
+//   radio.mjs confirm                       keep the image on trial
+//   radio.mjs rollback                      bring the previous image back
+//   radio.mjs loader-info [--enter]         what DeltaMM or its loader reports; --enter restarts into the loader
 //
-// Options: --port <device> (default: the first 28e9:018a data port),
-// --wait <s> (flash: wait for a radio in update mode).
+// Options: --port <device> (default: the first 28e9:018a data port; for the
+// loader commands the port is found by USB serial number, "DeltaMM" for the
+// app and "DeltaMM-loader" for the loader, so leave --port out across restarts),
+// --wait <s> (flash: wait for a radio in update mode; update/rollback: for the
+// new image, default 240).
 
 import fs from "node:fs";
 import path from "node:path";
@@ -25,6 +37,10 @@ import { sha256, sleep, equal } from "../../static/js/bytes.js";
 import { CpsClient, readBackup, readBackupOfKind, makeBackupFile, backupFileName, backupFileNameOfKind, D878UV2_PARTS } from "../../static/js/flasher/backup.js";
 import { checkImage, extractBootProgram, fillSlot, findFactoryCdd, findSlot, identifyFactory, IMAGE_LOAD_ADDRESS } from "../../static/js/flasher/combiner.js";
 import { UpdateClient, probeUpdateMode } from "../../static/js/flasher/update.js";
+import {
+	DeltaMmClient, LoaderClient, probeDmm, describeAppLoader, describeLoaderInfo, trialBlocksUpload, APP_SERIAL, LOADER_SERIAL, RESTART_BOOT, RESTART_ROLLBACK,
+} from "../../static/js/flasher/loader.js";
+import { checkSlotImage, makeLoaderInstallImage, readImageInfo, checkStubImage, checkLoaderImage } from "../../static/js/flasher/loader_images.js";
 import { ProgrammingSession } from "../../static/js/codeplug/protocol.js";
 import { readCodeplug, writePlan, writeCodeplug } from "../../static/js/codeplug/plan.js";
 import { CodeplugImage } from "../../static/js/codeplug/image.js";
@@ -113,15 +129,35 @@ async function openFile(p) {
 	return fs.openAsBlob(p);
 }
 
+function release(version) {
+	const list = JSON.parse(fs.readFileSync(path.join(ROOT, "data/releases.json"), "utf8"));
+	if (![1, 2].includes(list.format)) throw new Error("unknown release list format");
+	const r = list.releases.find((x) => x.version === version);
+	if (!r) throw new Error(`no release ${version}`);
+	return r;
+}
+
+/// A file the release list names ({ file, size, sha256 }), checked.
+async function listedFile(entry) {
+	const bytes = new Uint8Array(fs.readFileSync(path.join(ROOT, entry.file)));
+	if (bytes.length !== entry.size || (await sha256(bytes)) !== entry.sha256) throw new Error(`${entry.file}: size/SHA-256 differ from the release list`);
+	return bytes;
+}
+
 async function flash() {
 	let image;
 	let label;
-	if (opt("--release")) {
-		const releases = JSON.parse(fs.readFileSync(path.join(ROOT, "data/releases.json"), "utf8")).releases;
-		const r = releases.find((x) => x.version === opt("--release"));
-		if (!r) throw new Error(`no release ${opt("--release")}`);
-		image = new Uint8Array(fs.readFileSync(path.join(ROOT, r.file)));
-		if (image.length !== r.size || (await sha256(image)) !== r.sha256) throw new Error("release size/SHA-256 mismatch");
+	let loaderParts = null;
+	if (opt("--release") && flag("--with-loader")) {
+		const r = release(opt("--release"));
+		if (!r.loader) throw new Error(`release ${r.version} has no loader files`);
+		loaderParts = { stub: await listedFile(r.loader.stub), loader: await listedFile(r.loader.loader) };
+		image = await listedFile(r.loader.slot);
+		label = `DeltaMM ${r.version} with the loader`;
+		for (const problem of [checkSlotImage(image), checkStubImage(loaderParts.stub), checkLoaderImage(loaderParts.loader)]) if (problem) throw new Error(problem);
+	} else if (opt("--release")) {
+		const r = release(opt("--release"));
+		image = await listedFile(r);
 		label = `DeltaMM ${r.version}`;
 	} else if (opt("--bin")) {
 		image = new Uint8Array(fs.readFileSync(opt("--bin")));
@@ -139,6 +175,10 @@ async function flash() {
 		const slot = findSlot(image);
 		if (slot.state !== "empty") throw new Error(`slot: ${slot.message}`);
 		image = fillSlot(image, program);
+	}
+	if (loaderParts) {
+		image = makeLoaderInstallImage(loaderParts.stub, image, loaderParts.loader);
+		log(`first-install image: stub ${loaderParts.stub.length}, app, loader ${loaderParts.loader.length} bytes`);
 	}
 	if (!image) throw new Error("nothing to flash");
 	const problem = checkImage(image);
@@ -182,7 +222,180 @@ async function flash() {
 	await link.close();
 }
 
+
+// ---------------------------------------------------------------- DeltaMM's loader
+
+/// Opens the first port that answers as @p want ("app" or "loader"), waiting
+/// up to @p seconds: --port, or the radio's ports with the USB serial number
+/// of the app ("DeltaMM") or the loader ("DeltaMM-loader").
+async function waitForDmm(want, seconds = 0) {
+	const deadline = Date.now() + seconds * 1000;
+	for (;;) {
+		const devices = opt("--port") ? [opt("--port")] : radioPorts().filter((p) => p.serial === (want === "loader" ? LOADER_SERIAL : APP_SERIAL)).map((p) => p.device);
+		for (const device of devices) {
+			let link;
+			try {
+				link = NodeSerialLink.open(device);
+			} catch {
+				continue;
+			}
+			const found = await probeDmm(link);
+			if (found?.kind === want) return { link, info: found.info, device };
+			if (!found && !opt("--port")) await link.write(new TextEncoder().encode("\n")).catch(() => {}); // the log port's console
+			await link.close();
+		}
+		if (Date.now() >= deadline) return null;
+		await sleep(300);
+	}
+}
+
+/// Gets the radio into loader mode: it is there, or DeltaMM is asked to restart into it.
+async function reachLoader() {
+	const there = await waitForDmm("loader");
+	if (there) return there;
+	const app = await waitForDmm("app");
+	if (!app) throw new Error("no radio running DeltaMM or its loader found");
+	await new DeltaMmClient(app.link).enterLoader(false);
+	await app.link.close();
+	log("restarting into the loader");
+	const loader = await waitForDmm("loader", 30);
+	if (!loader) throw new Error("the loader did not answer within 30 s");
+	return loader;
+}
+
+/// Waits for DeltaMM after a restart and prints what it runs.
+async function waitForApp(seconds) {
+	const app = await waitForDmm("app", seconds);
+	if (!app) throw new Error(`no DeltaMM answered within ${seconds} s; radio.mjs loader-info shows what the radio does now`);
+	log(`running:  DeltaMM ${app.info.version} on ${app.device}`);
+	log(`loader:   ${describeAppLoader(app.info.loader)}`);
+	await app.link.close();
+	return app.info;
+}
+
+async function update() {
+	const waitSeconds = Number(opt("--wait") ?? 240);
+	let image;
+	let label;
+	if (opt("--release")) {
+		const r = release(opt("--release"));
+		if (!r.loader) throw new Error(`release ${r.version} has no slot image`);
+		image = await listedFile(r.loader.slot);
+		label = `DeltaMM ${r.version}`;
+	} else if (args[1] && !args[1].startsWith("--")) {
+		image = new Uint8Array(fs.readFileSync(args[1]));
+		label = path.basename(args[1]);
+	} else {
+		throw new Error("usage: radio.mjs update <slot image|--release <version>> [--factory <file>] [--keep] [--no-boot]");
+	}
+	const problem = checkSlotImage(image);
+	if (problem) throw new Error(problem);
+	const slot = findSlot(image);
+	if (slot.state === "empty") {
+		if (opt("--factory")) {
+			const found = await findFactoryCdd(await openFile(opt("--factory")));
+			const { program, factory } = await extractBootProgram(found.cdd);
+			log(`boot program from ${factory.name} (${found.name})`);
+			image = fillSlot(image, program);
+		} else if (!flag("--no-boot")) {
+			throw new Error("the boot slot is empty: give --factory <AnyTone .zip|.CDD>, or --no-boot to test without receive audio");
+		}
+	} else if (slot.state !== "filled" && slot.state !== "missing") {
+		throw new Error(`boot slot: ${slot.message}`);
+	}
+	const manual = !flag("--keep");
+	const version = readImageInfo(image).version;
+	log(`image:    ${label}, ${image.length} bytes, version ${version}, SHA-256 ${await sha256(image)}, ${manual ? "trial: only confirm keeps it" : "keeps itself after 60 s"}`);
+
+	let { link, info, device } = await reachLoader();
+	if (trialBlocksUpload(info)) {
+		log("the running image is on trial; bringing the confirmed one back first");
+		await new LoaderClient(link).restart(RESTART_ROLLBACK);
+		await link.close();
+		await waitForApp(waitSeconds);
+		({ link, info, device } = await reachLoader());
+	}
+	log(`port:     ${device}`);
+	for (const line of describeLoaderInfo(info)) log(`  ${line}`);
+	const client = new LoaderClient(link);
+	const started = Date.now();
+	let report;
+	try {
+		report = await client.upload(image, { manual, onProgress: progress("upload"), log: (t) => log(`  ${t}`) });
+	} catch (e) {
+		await link.close();
+		throw new Error(`${e.message}. Nothing was committed; the running image stays. Run update again (what arrived is kept).`);
+	}
+	log(`written:  ${report.writtenChunks} chunks${report.skippedChunks ? `, ${report.skippedChunks} already there` : ""}${report.retries ? `, ${report.retries} retries` : ""}; committed in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+	await client.restart(RESTART_BOOT);
+	await link.close();
+	log("swapping the new image in; the radio restarts by itself (about a minute)");
+	const running = await waitForApp(waitSeconds);
+	if (running.version !== version) throw new Error(`the radio runs ${running.version}, not ${version}`);
+	if (manual) log("check the radio, then: radio.mjs confirm (keep it) or radio.mjs rollback (go back)");
+}
+
+async function confirm() {
+	const app = await waitForDmm("app");
+	if (!app) throw new Error("no radio running DeltaMM found");
+	const client = new DeltaMmClient(app.link);
+	try {
+		await client.confirm();
+		log("confirmed");
+		log(`loader:   ${describeAppLoader((await client.info()).loader)}`);
+	} finally {
+		await app.link.close();
+	}
+}
+
+async function rollback() {
+	const loader = await waitForDmm("loader");
+	if (loader) {
+		await new LoaderClient(loader.link).restart(RESTART_ROLLBACK);
+		await loader.link.close();
+	} else {
+		const app = await waitForDmm("app");
+		if (!app) throw new Error("no radio running DeltaMM or its loader found");
+		try {
+			if (app.info.loader.present && !app.info.loader.previousKept) throw new Error("the radio keeps no previous confirmed image");
+			await new DeltaMmClient(app.link).enterLoader(true);
+		} finally {
+			await app.link.close();
+		}
+	}
+	log("bringing the previous image back; the radio restarts by itself (about a minute)");
+	await waitForApp(Number(opt("--wait") ?? 240));
+}
+
+async function loaderInfo() {
+	if (flag("--enter")) {
+		const { link, info, device } = await reachLoader();
+		log(`port:     ${device}`);
+		for (const line of describeLoaderInfo(info)) log(`  ${line}`);
+		log("the loader restarts the radio by itself after 60 s without the PC");
+		await link.close();
+		return;
+	}
+	const loader = await waitForDmm("loader");
+	if (loader) {
+		log(`port:     ${loader.device}`);
+		for (const line of describeLoaderInfo(loader.info)) log(`  ${line}`);
+		await loader.link.close();
+		return;
+	}
+	const app = await waitForDmm("app");
+	if (!app) throw new Error("no radio running DeltaMM or its loader found");
+	log(`port:     ${app.device}`);
+	log(`DeltaMM:  ${app.info.version}`);
+	log(`loader:   ${describeAppLoader(app.info.loader)}`);
+	await app.link.close();
+}
+
 const commands = {
+	update,
+	confirm,
+	rollback,
+	"loader-info": loaderInfo,
 	ports: async () => {
 		for (const p of radioPorts()) log(`${p.device}  interface ${p.iface}  serial "${p.serial}"  ${p.product}`);
 	},
@@ -266,7 +479,7 @@ async function waitForCps(seconds) {
 
 const cmd = commands[args[0]] ?? (args[0] === "flash" ? flash : null);
 if (!cmd) {
-	console.error("commands: ports, identify, backup, read, edit-test, flash");
+	console.error("commands: ports, identify, backup, read, edit-test, flash, update, confirm, rollback, loader-info");
 	process.exit(2);
 }
 cmd().then(

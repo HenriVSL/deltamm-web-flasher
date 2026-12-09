@@ -162,12 +162,13 @@ export class FakeLink {
 	}
 
 	async write(bytes) {
+		if (this.closed) throw new Error("port closed");
 		this.written.push(Uint8Array.from(bytes));
 		await this.respond?.(Uint8Array.from(bytes), this);
 	}
 
 	read(count, timeoutMs) {
-		if (this.#buffer.length >= count) return Promise.resolve(this.#take(count));
+		if (this.#buffer.length >= count || this.closed) return Promise.resolve(this.#take(count));
 		return new Promise((resolve) => {
 			const timer = setTimeout(() => {
 				this.#waiter = null;
@@ -189,7 +190,13 @@ export class FakeLink {
 	}
 
 	async close() {
+		this.lose();
+	}
+
+	/// The far end went away (a radio that restarts, a cable pulled): reads end at once.
+	lose() {
 		this.closed = true;
+		this.#waiter?.done();
 	}
 
 	#take(count) {

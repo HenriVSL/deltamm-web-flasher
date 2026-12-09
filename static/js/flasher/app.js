@@ -4,15 +4,26 @@
 // The flasher page (flash/index.html), step by step:
 //   1. browser check   2. backup over the programming protocol (radio on normally):
 //      a calibration backup (seconds) or a complete one with the codeplug (minutes)
-//   3. choose: a DeltaMM release (slot filled from the visitor's AnyTone file, or
-//      without it for testing only), the visitor's own build, or the factory firmware
+//   3. choose (after an optional check of what the radio runs now): a DeltaMM
+//      release (slot filled from the visitor's AnyTone file, or without it for
+//      testing only), the same with DeltaMM's loader (first install), the
+//      visitor's own build (with or without the loader), the factory firmware,
+//      or an update over USB through DeltaMM's loader
+//   update mode:
 //   4. update mode (PTT + PF3 at power-on), connect, identify as D878UV2
 //   5. write with progress and abort   6. what to check afterwards
+//   update over USB (DeltaMM with its loader, no keys; loader.js):
+//   4. connect to the running DeltaMM, restart it into the loader
+//   5. select the radio in loader mode (a new USB device), upload, commit as a
+//      trial or kept, restart   6. select DeltaMM again, Keep it or Go back
+//   7. what to check afterwards
 // flash/#sim runs everything against a simulated radio (sim.js); #sim=nak,
-// #sim=silent and #sim=model try the error paths.
+// #sim=silent and #sim=model try the error paths; #sim=loader starts with
+// DeltaMM and its loader on the radio, #sim=cut pulls the cable during the
+// upload, #sim=crash offers an update that fails at every start.
 
 import { download, sha256, hexAddress, sleep } from "../bytes.js";
-import { serialSupported, requestPort, SerialLink } from "../serial.js";
+import { serialSupported, requestPort, knownPorts, SerialLink } from "../serial.js";
 import {
 	checkImage, checkStockFiles, extractBootProgram, fillSlot, findFactoryCdd, findSlot, identifyFactory, makeUpdateFiles,
 	FACTORY_FILES, IMAGE_LOAD_ADDRESS, IMAGE_MAX_BYTES,
@@ -22,18 +33,36 @@ import {
 	CpsClient, readBackupOfKind, makeBackupFile, backupFileNameOfKind, loadBackupFile, rememberBackup, rememberedBackups,
 	BACKUP_MODEL, CODEPLUG_FILE, D878UV2_PARTS, QUICK_PARTS,
 } from "./backup.js";
-import { SimRadio, makeSimImage, makeSimFactory, makeSimFactoryZip } from "./sim.js";
+import {
+	checkLoaderImage, checkSlotImage, checkStubImage, imageKind, makeLoaderInstallImage, readImageInfo, INSTALL_IMAGE_BYTES, SLOT_CAPACITY,
+} from "./loader_images.js";
+import {
+	DeltaMmClient, LoaderClient, describeAppLoader, describeLoaderInfo, fallbackName, pause, probeDmm, trialBlocksUpload,
+	EXPECTED_MODEL as LOADER_MODEL, RESTART_BOOT, RESTART_ROLLBACK,
+} from "./loader.js";
+import { SimRadio, makeSimImage, makeSimFactory, makeSimFactoryZip, makeSimLoaderImage, makeSimSlotImage, makeSimStub } from "./sim.js";
 import { looksLikeZip, writeZip } from "./zip.js";
 import { h, size, progressView } from "./dom.js";
 
-const STEPS = [
+const COMMON_STEPS = [
 	{ id: "check", title: "Check the browser" },
 	{ id: "backup", title: "Back up the radio" },
 	{ id: "choose", title: "Choose what to install" },
+];
+const UPDATE_MODE_STEPS = [
+	...COMMON_STEPS,
 	{ id: "connect", title: "Update mode and connect" },
 	{ id: "install", title: "Install" },
 	{ id: "done", title: "Finished" },
 ];
+const USB_STEPS = [
+	...COMMON_STEPS,
+	{ id: "app", title: "Connect to DeltaMM" },
+	{ id: "loader", title: "Upload in loader mode" },
+	{ id: "trial", title: "Keep it or go back" },
+	{ id: "done", title: "Finished" },
+];
+const steps = () => (S.choice === "usb" ? USB_STEPS : UPDATE_MODE_STEPS);
 
 const PART_LABELS = {
 	"radio-info": "radio information",
@@ -50,7 +79,9 @@ const NOT_IN_UPDATE_MODE =
 	"The radio did not answer in update mode. If its display is lit, it is running normally: switch it off, then " +
 	"switch it on while holding PTT and PF3 (the display stays dark, the red LED blinks), and connect again.";
 
-// Page state. plan = what will be written: { kind, label, image, sha256, boot, fileStem }.
+// Page state. plan = what will be written: { kind, label, image, sha256, boot, fileStem, version }.
+// kind: "release" | "own" | "factory" (update mode, a plain image), "loader-install" (update mode,
+// stub + app + loader), "usb" (an app for the loader's slot, uploaded through the loader).
 // boot: "filled" | "none" (empty slot, testing only) | "included" | "no-slot" | "factory".
 const S = {
 	step: "check",
@@ -63,9 +94,11 @@ const S = {
 	backupKind: "complete", // "quick" (calibration, seconds) | "complete" (everything and the codeplug, minutes)
 	backupResult: null, // the last backup read, verified or not
 	backupSkipped: false,
-	choice: null, // "release" | "own" | "factory"
+	running: null, // what the radio runs, from "Check the radio": { kind, text, version }
+	choice: null, // "release" | "loader-release" | "usb" | "own" | "own-loader" | "factory"
+	usbSource: "release", // update over USB: "release" | "own"
 	releaseIndex: 0,
-	base: null, // the DeltaMM image before its slot is filled: { image, slot, label, fileStem }
+	base: null, // the DeltaMM image before its slot is filled: { image, slot, label, fileStem, mode, stub, loader }
 	factory: null, // the visitor's AnyTone file: { name, cdd, spi, cdi, program, entry }
 	noBoot: false, // the visitor confirmed installing with the slot empty (testing only)
 	plan: null,
@@ -74,6 +107,15 @@ const S = {
 	identity: null,
 	abort: null,
 	installError: null,
+	// Update over USB.
+	usbManual: true, // commit as a trial that stays only with Keep it (else it keeps itself after 60 s)
+	appInfo: null, // the running DeltaMM's information
+	loaderInfo: null, // the loader's information, in loader mode
+	usbError: null, // why the upload stopped
+	usbResult: null, // { report, version, manual } after a commit
+	usbExpect: null, // what should run after the restart: { version } or { rollback: true }
+	usbOutcome: null, // how the update ended: "kept" | "trial" | "back" | "fallback"
+	waiting: null, // { want: "app" | "loader", controller } while the page looks for the radio by itself
 };
 
 const root = document.getElementById("flasher");
@@ -85,9 +127,10 @@ function log(text) {
 	if (logBox) logBox.scrollTop = logBox.scrollHeight;
 }
 
-const stepIndex = (id) => STEPS.findIndex((s) => s.id === id);
+const stepIndex = (id) => steps().findIndex((s) => s.id === id);
 
 function go(step) {
+	stopWaiting();
 	S.step = step;
 	S.error = null;
 	render();
@@ -121,6 +164,8 @@ function describeError(error) {
 	return error?.message || String(error);
 }
 
+const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
 // ---------------------------------------------------------------- the radio link
 
 async function openLink() {
@@ -144,12 +189,175 @@ async function closeLink() {
 	}
 }
 
+const WANT_NAMES = { app: "DeltaMM", loader: "DeltaMM's loader" };
+
+// Practice mode: whether the simulated radio offers a port of kind @p want now.
+function simOffers(want) {
+	const r = S.sim.radio;
+	return want === "loader" ? r.state === "loader" : r.state === "normal" && r.firmware !== "factory";
+}
+
+/// Asks the visitor to choose the radio's port (a user gesture: a button) and
+/// checks that @p want ("app" or "loader") answers on it; @p orLoader accepts
+/// the loader as well. Resolves with { kind, link, info }.
+async function selectDmmPort(want, { orLoader = false } = {}) {
+	stopWaiting();
+	if (S.sim) {
+		await sleep(200);
+		for (let i = 0; i < 40 && S.sim.radio.state === "restarting"; i++) await sleep(100);
+		if (orLoader && simOffers("loader")) want = "loader";
+		if (!simOffers(want)) {
+			throw new Error(want === "loader"
+				? "No radio in loader mode to choose (simulated). Go back and restart it into the loader."
+				: "No radio running DeltaMM to choose (simulated).");
+		}
+		S.sim.permitted.add(want);
+	}
+	const link = S.sim ? S.sim.radio.link() : await openChosen(await requestPort());
+	let found = null;
+	for (let i = 0; i < 3 && !found; i++) {
+		if (i) await sleep(400);
+		found = await probeDmm(link, { timeoutMs: 600 });
+	}
+	if (orLoader && found?.kind === "loader") want = "loader";
+	if (found?.kind !== want) {
+		await link.close().catch(() => {});
+		if (found?.kind === "app") throw new Error("That port is DeltaMM's, not the loader's: the radio is not in loader mode (yet). Choose the port that appeared after the restart (DeltaMM loader).");
+		if (found?.kind === "loader") throw new Error("That port is DeltaMM's loader: the radio has not started DeltaMM (yet). Wait until the display is lit, then choose again.");
+		throw new Error(want === "loader"
+			? "No answer from DeltaMM's loader on that port. Choose the port named DeltaMM loader; if the blue LED no longer blinks, the loader timed out: go back and restart into the loader again."
+			: "No answer from DeltaMM on that port. If the radio runs DeltaMM, it has two ports with the same name: choose the other one. The factory firmware does not answer here.");
+	}
+	return { kind: want, link, info: found.info };
+}
+
+// Opens a port the visitor chose; the background search may hold it for a moment.
+async function openChosen(port) {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await SerialLink.open(port);
+		} catch (e) {
+			if (attempt >= 2) throw e;
+			await sleep(600);
+		}
+	}
+}
+
+/// Looks for @p want among the ports this site may already use (getPorts, and
+/// connect events), without asking. Resolves with { link, info }, or null when
+/// @p signal aborts.
+async function findDmmPort(want, signal) {
+	const tried = new Map(); // port -> when it last did not answer as wanted
+	let woken = null;
+	const onConnect = () => woken?.();
+	if (!S.sim) navigator.serial?.addEventListener("connect", onConnect);
+	try {
+		while (!signal.aborted) {
+			if (S.sim) {
+				if (S.sim.permitted.has(want) && simOffers(want)) {
+					const link = S.sim.radio.link();
+					const found = await probeDmm(link);
+					if (found?.kind === want) return { kind: want, link, info: found.info };
+					await link.close();
+				}
+			} else {
+				for (const port of await knownPorts()) {
+					if (signal.aborted) break;
+					if (port.readable || Date.now() - (tried.get(port) ?? 0) < 5000) continue;
+					let link;
+					try {
+						link = await SerialLink.open(port);
+					} catch {
+						continue; // gone again, or busy
+					}
+					const found = await probeDmm(link);
+					if (found?.kind === want && !signal.aborted) return { kind: want, link, info: found.info };
+					tried.set(port, Date.now());
+					if (!found) await link.write(new TextEncoder().encode("\n")).catch(() => {}); // a console port: end the line
+					await link.close().catch(() => {});
+				}
+			}
+			await new Promise((resolve) => {
+				woken = resolve;
+				pause(1000, signal).then(resolve);
+			});
+		}
+		return null;
+	} finally {
+		if (!S.sim) navigator.serial?.removeEventListener("connect", onConnect);
+	}
+}
+
+/// Starts looking for @p want in the background; accept() takes it when found.
+function startWaiting(want) {
+	stopWaiting();
+	const controller = new AbortController();
+	S.waiting = { want, controller };
+	log(`Looking for ${WANT_NAMES[want]} on the ports this page may use`);
+	findDmmPort(want, controller.signal).then(
+		async (found) => {
+			if (S.waiting?.controller !== controller || !found) {
+				await found?.link.close();
+				return;
+			}
+			S.waiting = null;
+			log(`Found ${WANT_NAMES[want]}`);
+			try {
+				await accept(want, found);
+			} catch (e) {
+				S.error = describeError(e);
+			}
+			render();
+		},
+		(e) => {
+			if (S.waiting?.controller === controller) S.waiting = null;
+			S.error = describeError(e);
+			render();
+		},
+	);
+}
+
+function stopWaiting() {
+	S.waiting?.controller.abort();
+	S.waiting = null;
+}
+
+/// The radio's port went away (switched off, restarted, cable pulled): on the
+/// steps that wait for DeltaMM, look for it again.
+function radioWentAway() {
+	if (S.busy) return;
+	if (S.step === "trial" || (S.step === "app" && S.appInfo)) {
+		closeLink();
+		S.appInfo = null;
+		if (S.step === "trial") startWaiting("app");
+	}
+	render();
+}
+
+/// Takes a link to DeltaMM (@p want "app") or its loader as the page's link.
+async function accept(want, { link, info }) {
+	await closeLink();
+	if (want === "loader" && info.model !== LOADER_MODEL) {
+		await link.close();
+		throw new Error(`The loader reports the model "${info.model}", not ${LOADER_MODEL}. This page updates only the AT-D878UVII. Nothing was written.`);
+	}
+	S.link = link;
+	if (want === "loader") {
+		S.loaderInfo = info;
+		log(`Loader mode: ${describeLoaderInfo(info).join("; ")}`);
+	} else {
+		S.appInfo = info;
+		log(`DeltaMM ${info.version}: ${describeAppLoader(info.loader)}`);
+	}
+}
+
 // ---------------------------------------------------------------- rendering
 
 function render() {
-	const current = stepIndex(S.step);
 	const list = h("ol", { class: "steps" });
-	STEPS.forEach((step, i) => {
+	const all = steps();
+	const current = stepIndex(S.step);
+	all.forEach((step, i) => {
 		const state = i === current ? "active" : i < current ? "done" : "";
 		const head = h("div", { class: "step-head" }, h("h2", {}, step.title), i < current ? summary(step.id) : null);
 		const li = h("li", { class: `step ${state}` }, head);
@@ -160,18 +368,25 @@ function render() {
 }
 
 function summary(id) {
-	const change = (step) => (S.busy || stepIndex(S.step) >= stepIndex("install") ? null : h("button", { class: "small", onclick: () => go(step) }, "Change"));
+	const locked = () => S.busy || stepIndex(S.step) >= stepIndex(S.choice === "usb" ? "loader" : "install");
+	const change = (step) => (locked() ? null : h("button", { class: "small", onclick: () => go(step) }, "Change"));
 	const span = (text) => h("span", { class: "summary" }, text);
 	if (id === "check") return span("Web Serial available");
 	if (id === "backup") return [span(S.backup ? `${KIND_LABELS[S.backup.backup.kind] ?? "Backup"}: ${S.backup.fileName}` : "Skipped"), change("backup")];
 	if (id === "choose") return [span(S.plan?.label ?? ""), change("choose")];
 	if (id === "connect") return span(S.identity ? `${S.identity.model}, boot loader ${S.identity.version}` : "");
 	if (id === "install") return span("Written");
+	if (id === "app") return span(S.appInfo ? `DeltaMM ${S.appInfo.version}, restarted into the loader` : "");
+	if (id === "loader") return span(S.usbResult ? `Uploaded and committed (${S.usbResult.manual ? "trial" : "keeps itself"})` : "");
+	if (id === "trial") return span({ kept: "Kept", trial: "Still on trial", back: "Went back", fallback: "The previous image came back", unchanged: "Not updated" }[S.usbOutcome] ?? "");
 	return null;
 }
 
 function body(id) {
-	return { check: renderCheck, backup: renderBackup, choose: renderChoose, connect: renderConnect, install: renderInstall, done: renderDone }[id]();
+	return {
+		check: renderCheck, backup: renderBackup, choose: renderChoose, connect: renderConnect, install: renderInstall,
+		app: renderApp, loader: renderLoader, trial: renderTrial, done: renderDone,
+	}[id]();
 }
 
 function simBanner() {
@@ -183,6 +398,10 @@ function simBanner() {
 		h("a", { href: "#sim=nak" }, "refused write"), ", ",
 		h("a", { href: "#sim=silent" }, "no answer"), ", ",
 		h("a", { href: "#sim=model" }, "other model"),
+		" · DeltaMM's loader: ",
+		h("a", { href: "#sim=loader" }, "radio with the loader"), ", ",
+		h("a", { href: "#sim=cut" }, "cable pulled during the upload"), ", ",
+		h("a", { href: "#sim=crash" }, "an update that crashes"),
 	);
 }
 
@@ -219,7 +438,26 @@ function safetyNote() {
 		h("p", {}, h("strong", {}, "The way back to the factory firmware is always there. "),
 			"The radio's own boot loader (the first 16 KB of its MCU flash, which provides update mode) is never written, neither by this page nor by DeltaMM. ",
 			"So update mode (hold ", h("strong", {}, "PTT + PF3"), " while switching the radio on) always remains, and from it you can install the factory firmware again."),
+		h("p", {}, "DeltaMM's own loader, if you install it, sits above the radio's boot loader and never touches it either: it writes only its two image slots and its record. Update mode stays the way back in every case; installing the factory firmware there simply replaces DeltaMM and its loader."),
 		h("p", {}, "Calibration and radio information live in the radio's separate data flash. Installing firmware does not touch them; a backup protects them against anything else (a faulty tool, a repair, a mistake)."),
+	);
+}
+
+/// What the practice radio is doing, and buttons to switch it off and on.
+function simRadioControls({ update = false, normal = true, cycle = false } = {}) {
+	if (!S.sim) return null;
+	const r = S.sim.radio;
+	const what = {
+		normal: r.firmware === "factory" ? "switched on normally (factory firmware)" : `switched on normally, running DeltaMM ${r.runningVersion}${r.firmware === "loader" ? " with its loader" : ""}`,
+		update: "in update mode",
+		loader: "in DeltaMM's loader mode (blue LED blinking)",
+		restarting: "restarting",
+		off: "off",
+	}[r.state];
+	return h("div", { class: "actions" }, h("span", { class: "small" }, `Simulated radio: ${what}.`),
+		update ? button("Simulate: switch on in update mode", () => { r.powerOn("update"); render(); }) : null,
+		normal ? button("Simulate: switch on normally", () => { r.powerOn("normal"); render(); }) : null,
+		cycle ? button("Simulate: switch the radio off and on", () => { r.powerOn("normal"); log("(practice) The radio was switched off and on"); radioWentAway(); }) : null,
 	);
 }
 
@@ -390,23 +628,88 @@ async function doLoadBackup(file) {
 
 function renderChoose() {
 	const releases = availableReleases();
+	const withLoader = releases.filter((r) => r.loader);
 	const choice = (value, title, text, disabled = false) =>
 		h("label", { class: "choice" },
 			h("input", { type: "radio", name: "choice", value, checked: S.choice === value, disabled: disabled || S.busy, onchange: () => choose(value) }),
 			h("strong", {}, title), h("span", { class: "small muted" }, text));
+	const noLoaderRelease = "No release with DeltaMM's loader is published on this site yet. Use your own build.";
 	return [
+		runningCard(),
 		h("div", { class: "choices" },
-			choice("release", "DeltaMM release", releases.length ? `Published images: ${releases.map((r) => r.version).join(", ")}.` : S.releasesError ?? "No release is published on this site yet. Use your own build.", !releases.length),
-			choice("own", "My own build", "A DeltaMM image (.bin) you built yourself."),
+			choice("usb", "Update DeltaMM over USB (no keys)",
+				"For a radio that already runs DeltaMM with its loader: the new image goes in over USB while the radio is on, you try it, then keep it or go back. No key combination, about a minute."),
+			choice("release", "DeltaMM release", releases.length ? `Through update mode (PTT + PF3). Published images: ${releases.map((r) => r.version).join(", ")}.` : S.releasesError ?? "No release is published on this site yet. Use your own build.", !releases.length),
+			choice("loader-release", "DeltaMM release with the loader",
+				withLoader.length ? `Through update mode, once (about a minute): DeltaMM and its loader, so later updates go over USB without keys. Releases: ${withLoader.map((r) => r.version).join(", ")}.` : noLoaderRelease,
+				!withLoader.length),
+			choice("own", "My own build", "A DeltaMM image (.bin) you built yourself, through update mode."),
+			choice("own-loader", "My own build with the loader", "The three files of a DMM_LOADER build (dmm_stub.bin, deltamm_loader_slot.bin, dmm_loader.bin), through update mode."),
 			choice("factory", "Factory firmware", "AnyTone's firmware, to go back. The release .zip or its .CDD file."),
 		),
-		S.choice === "release" ? chooseRelease(releases) : null,
+		S.choice === "release" ? chooseRelease(releases, "plain") : null,
+		S.choice === "loader-release" ? chooseRelease(withLoader, "loader-install") : null,
+		S.choice === "usb" ? chooseUsb(withLoader) : null,
 		S.choice === "own" ? chooseOwn() : null,
+		S.choice === "own-loader" ? chooseOwnLoader() : null,
 		S.choice === "factory" ? chooseFactory() : null,
 		S.base?.slot.state === "empty" ? chooseBootProgram() : null,
 		work(),
 		S.plan ? planReport() : null,
 	];
+}
+
+/// "What does the radio run now?": DeltaMM's information request, then the programming protocol.
+function runningCard() {
+	const r = S.running;
+	const advice = r && {
+		"loader-app": ["ok", "Use Update DeltaMM over USB (no keys)."],
+		"loader-mode": ["ok", "Use Update DeltaMM over USB (no keys)."],
+		dmm: ["info", "To update without keys from now on, install DeltaMM with the loader once (a release with the loader, or your own build with the loader). A plain install works as before."],
+		factory: ["info", "Install DeltaMM through update mode: with the loader (later updates over USB without keys), or plain."],
+		unknown: ["warn", "Switch the radio on normally (display lit) and check again. If it runs DeltaMM, it has two ports with the same name: choose the other one."],
+	}[r.kind];
+	return h("div", { class: "card" },
+		h("h3", {}, "What does the radio run now?"),
+		h("p", { class: "small" }, "Optional. Switch the radio on normally, connect the cable and check: the page asks DeltaMM for its version and its loader; the factory firmware answers the programming protocol instead (it restarts after that)."),
+		r ? h("p", { class: `note ${advice[0]}` }, h("strong", {}, r.text + ". "), advice[1]) : null,
+		S.sim ? simRadioControls({ update: true }) : null,
+		h("div", { class: "actions" }, button(r ? "Check again" : "Check the radio", () => act(doCheckRadio))),
+	);
+}
+
+async function doCheckRadio() {
+	S.running = null;
+	const link = await openLink();
+	try {
+		let found = null;
+		for (let i = 0; i < 2 && !found; i++) found = await probeDmm(link, { timeoutMs: 600 });
+		if (found?.kind === "loader") {
+			S.running = { kind: "loader-mode", text: `DeltaMM's loader is waiting (loader mode, ${found.info.a.version ? `DeltaMM ${found.info.a.version} in its run slot` : "no image in its run slot"})` };
+		} else if (found?.kind === "app") {
+			const l = found.info.loader;
+			S.running = l.present
+				? { kind: "loader-app", version: found.info.version, text: `DeltaMM ${found.info.version} with its loader: ${describeAppLoader(l)}` }
+				: { kind: "dmm", version: found.info.version, text: `DeltaMM ${found.info.version}, without the loader` };
+		} else {
+			const cps = new CpsClient(link);
+			try {
+				await cps.enter();
+				const id = await cps.identify();
+				await cps.leave().catch(() => {});
+				S.running = { kind: "factory", text: `${id.model === BACKUP_MODEL ? "AT-D878UVII" : id.model} with AnyTone's firmware ${id.version}` };
+			} catch {
+				S.running = { kind: "unknown", text: "No answer: not DeltaMM, and not in programming mode" };
+			}
+		}
+		log(`The radio runs: ${S.running.text}`);
+		if (!S.choice) {
+			const pick = { "loader-app": "usb", "loader-mode": "usb", dmm: "loader-release", factory: "loader-release" }[S.running.kind];
+			if (pick && (pick !== "loader-release" || availableReleases().some((x) => x.loader))) choose(pick);
+		}
+	} finally {
+		await link.close();
+	}
 }
 
 function availableReleases() {
@@ -419,28 +722,58 @@ function choose(value) {
 	S.plan = null;
 	S.noBoot = false;
 	S.error = null;
+	S.releaseIndex = 0;
 	render();
 }
 
-function chooseRelease(releases) {
+/// A release picker; @p mode: "plain" (update mode), "loader-install" (update mode, with the loader) or "usb".
+function chooseRelease(releases, mode) {
+	if (!releases.length) return null;
 	const select = h("select", { disabled: S.busy, onchange: () => (S.releaseIndex = Number(select.value)) },
 		releases.map((r, i) => h("option", { value: String(i), selected: i === S.releaseIndex }, `DeltaMM ${r.version} (${r.date})`)));
 	const r = releases[S.releaseIndex] ?? releases[0];
+	const what = mode === "plain" ? "boot slot empty" : mode === "usb" ? "the image for the loader's slot, boot slot empty" : "the image for the loader's slot (boot slot empty), the stub and the loader";
 	return h("div", {},
-		h("div", { class: "actions" }, select, button("Get this release", () => act(() => loadRelease(releases[Number(select.value)])), S.base ? "" : "primary")),
+		h("div", { class: "actions" }, select, button("Get this release", () => act(() => loadRelease(releases[Number(select.value)], mode)), S.base ? "" : "primary")),
 		r?.notes ? h("p", { class: "small" }, r.notes) : null,
 		r?.commit ? h("p", { class: "small" }, "Source: ", h("a", { href: r.commit }, r.commit)) : null,
-		S.base ? h("p", { class: "note ok" }, `✓ ${S.base.label}: ${size(S.base.image.length)}, size and SHA-256 match the release list, boot slot empty.`) : null,
+		S.base ? h("p", { class: "note ok" }, `✓ ${S.base.label}: ${size(S.base.image.length)}, sizes and SHA-256 match the release list; ${what}.`) : null,
+	);
+}
+
+function chooseUsb(releases) {
+	const source = (value, title, disabled = false) =>
+		h("label", {}, h("input", { type: "radio", name: "usb-source", value, checked: S.usbSource === value, disabled: disabled || S.busy, onchange: () => { S.usbSource = value; S.base = null; S.plan = null; render(); } }), " ", title);
+	if (!releases.length && S.usbSource === "release") S.usbSource = "own";
+	return h("div", {},
+		h("p", { class: "small" }, "Needs DeltaMM with its loader on the radio (installed once through update mode). The next steps check that before anything is sent."),
+		h("div", { class: "actions" }, source("release", "A published release", !releases.length), source("own", "My own build (deltamm_loader_slot.bin)")),
+		S.usbSource === "release" ? chooseRelease(releases, "usb") : null,
+		S.usbSource === "own"
+			? h("div", {},
+				filePicker("Your DeltaMM image for the loader's slot (deltamm_loader_slot.bin from a DMM_LOADER build):", ".bin,.BIN", (file) => loadOwnSlot(file)),
+				S.base ? h("p", { class: "note ok" }, `✓ ${S.base.label}: ${size(S.base.image.length)}, an image for the loader's slot, ${S.base.slot.message}.`) : null,
+				S.base?.slot.state === "missing" ? h("p", { class: "note warn" }, "This image has no boot slot; it is installed as it is. Whether receive audio and DMR work depends on how it was built.") : null)
+			: null,
 	);
 }
 
 function chooseOwn() {
 	return h("div", {},
-		filePicker("Your DeltaMM image (.bin):", ".bin,.BIN", (file) => loadOwn(file)),
+		filePicker("Your DeltaMM image (.bin):", ".bin,.BIN,.CDD,.cdd", (file) => loadOwn(file)),
 		S.base ? h("p", { class: "note ok" }, `✓ ${S.base.label}: ${size(S.base.image.length)}, ${S.base.slot.message}.`) : null,
 		S.base?.slot.state === "missing"
 			? h("p", { class: "note warn" }, "This image has no boot slot (a build from before the slot existed, or not a DeltaMM image). It is installed as it is; whether receive audio and DMR work depends on how it was built.")
 			: null,
+	);
+}
+
+function chooseOwnLoader() {
+	return h("div", {},
+		filePicker("The three files from your DMM_LOADER build folder (boards/anytone_d878uv2): dmm_stub.bin, deltamm_loader_slot.bin and dmm_loader.bin. Choose all three at once:",
+			".bin,.BIN", (files) => loadOwnLoaderSet(files), { multiple: true }),
+		S.base ? h("p", { class: "note ok" }, `✓ ${S.base.label}: stub ${size(S.base.stub.length)}, app ${size(S.base.image.length)}, loader ${size(S.base.loader.length)}; ${S.base.slot.message}.`) : null,
+		S.base?.slot.state === "missing" ? h("p", { class: "note warn" }, "The app has no boot slot; it is installed as it is.") : null,
 	);
 }
 
@@ -449,6 +782,7 @@ function chooseFactory() {
 		filePicker("AnyTone's D878UVII firmware: the release .zip as downloaded, or the .CDD file (with its .spi and .CDI if you have them):",
 			".zip,.CDD,.cdd,.spi,.SPI,.CDI,.cdi", (files) => loadFactoryPlan(files), { multiple: true }),
 		S.sim ? h("div", { class: "actions" }, button("Use the simulated AnyTone .zip", () => act(() => loadFactoryPlan(simFactoryFile())))) : null,
+		h("p", { class: "small muted" }, "Installing the factory firmware also removes DeltaMM's loader, if it is installed."),
 	);
 }
 
@@ -487,25 +821,35 @@ function planReport() {
 		"no-slot": "no boot slot in this image",
 		factory: "factory firmware",
 	}[p.boot];
+	const usb = p.kind === "usb";
+	const updateMode = !usb && p.kind !== "factory";
 	const stock = S.factory?.spi && S.factory?.cdi && !checkStockFiles({ image: S.factory.cdd, spi: S.factory.spi, cdi: S.factory.cdi }) ? S.factory : null;
 	return h("div", { class: "note ok" },
 		h("strong", {}, "Ready to install"),
 		kv([
 			["Firmware", p.label],
-			["Size", `${size(p.image.length)} (${p.image.length} bytes), written to ${hexAddress(IMAGE_LOAD_ADDRESS)}`],
+			["Size", usb
+				? `${size(p.image.length)} (${p.image.length} bytes), sent to the loader's spare slot over USB`
+				: `${size(p.image.length)} (${p.image.length} bytes), written to ${hexAddress(IMAGE_LOAD_ADDRESS)}`],
+			p.kind === "loader-install" ? ["Contents", `the loader's stub, DeltaMM ${p.version} in the run slot (${size(p.appBytes)}), erased spare slot and record, the loader and its CRC-32`] : null,
 			["SHA-256", h("code", {}, p.sha256)],
 			["Baseband boot program", boot],
 		]),
 		p.kind === "factory"
 			? null
 			: h("div", { class: "actions" },
-				button("Download the combined image (.bin)", () => download(`${p.fileStem}.bin`, p.image)),
-				stock ? button("Download files for dmm-radio flash (.zip)", () => downloadUpdateFiles(p, stock)) : null,
+				button(`Download the ${usb ? "slot image" : "combined image"} (.bin)`, () => download(`${p.fileStem}.bin`, p.image)),
+				stock && updateMode ? button("Download files for dmm-radio flash (.zip)", () => downloadUpdateFiles(p, stock)) : null,
 			),
-		p.kind === "factory" ? null : h("p", { class: "small muted" }, stock
-			? "The .bin is the image this page writes. The .zip has it as a .CDD with matching .spi and .CDI, for `dmm-radio flash`. Keep both to yourself: they contain AnyTone's boot program."
-			: "The .bin is the image this page writes; `dmm-radio prepare` turns it into files for `dmm-radio flash`. Keep it to yourself if it contains AnyTone's boot program."),
-		h("div", { class: "actions" }, button("Continue", () => go("connect"), "primary")),
+		p.kind === "factory" ? null : h("p", { class: "small muted" }, usb
+			? "The .bin is the image this page sends, for `dmm-radio update` too. Keep it to yourself if it contains AnyTone's boot program."
+			: stock
+				? "The .bin is the image this page writes. The .zip has it as a .CDD with matching .spi and .CDI, for `dmm-radio flash`. Keep both to yourself: they contain AnyTone's boot program."
+				: "The .bin is the image this page writes; `dmm-radio prepare` turns it into files for `dmm-radio flash`. Keep it to yourself if it contains AnyTone's boot program."),
+		["loader-app", "loader-mode"].includes(S.running?.kind) && !usb && p.kind !== "loader-install"
+			? h("p", { class: "note warn" }, "The radio has DeltaMM's loader. Installing this image through update mode replaces the loader's stub: the loader no longer starts, and updates over USB stop working until DeltaMM with the loader is installed again. For DeltaMM itself, Update DeltaMM over USB is the way that keeps it.")
+			: null,
+		h("div", { class: "actions" }, button("Continue", () => go(usb ? "app" : "connect"), "primary")),
 	);
 }
 
@@ -518,27 +862,53 @@ function downloadUpdateFiles(plan, stock) {
 	]), "application/zip");
 }
 
-async function loadRelease(release) {
+/// Downloads a file a release lists ({ file, size, sha256 }) and checks it.
+async function fetchListed(entry, what) {
+	let bytes;
+	if (entry.sim) {
+		bytes = S.sim.files[entry.sim];
+	} else {
+		if (!/^firmware\/d878uv2\/[A-Za-z0-9._+-]+\.bin$/.test(entry.file ?? "")) throw new Error(`the release list names an unexpected file "${entry.file}"`);
+		log(`Downloading ${entry.file}`);
+		const response = await fetch(new URL(`../${entry.file}`, location.href), { cache: "no-cache" });
+		if (!response.ok) throw new Error(`Could not download ${entry.file} (HTTP ${response.status}).`);
+		bytes = new Uint8Array(await response.arrayBuffer());
+	}
+	if (bytes.length !== entry.size) throw new Error(`The downloaded ${what} is ${bytes.length} bytes, the release list says ${entry.size}. Reload the page and try again.`);
+	if ((await sha256(bytes)) !== entry.sha256) throw new Error(`The downloaded ${what}'s SHA-256 does not match the release list. Reload the page and try again.`);
+	return bytes;
+}
+
+async function loadRelease(release, mode) {
 	S.base = null;
 	S.plan = null;
-	let image;
-	if (release.sim) {
-		image = S.sim.releaseImage;
+	const v = release.version;
+	if (mode === "plain") {
+		const image = await fetchListed(release.sim ? { ...release, sim: "plain" } : release, "image");
+		const slot = findSlot(image);
+		if (slot.state !== "empty") throw new Error(`The published image cannot be used: ${slot.message}.`);
+		const problem = checkImage(image);
+		if (problem) throw new Error(`The published image fails the image check: ${problem}.`);
+		S.base = { image, slot, mode, label: `DeltaMM ${v}`, fileStem: `DeltaMM_${v}` };
+		log(`${S.base.label}: ${image.length} bytes, SHA-256 verified, boot slot empty at offset 0x${slot.offset.toString(16)}`);
 	} else {
-		if (!/^firmware\/d878uv2\/[A-Za-z0-9._+-]+\.bin$/.test(release.file ?? "")) throw new Error(`the release list names an unexpected file "${release.file}"`);
-		log(`Downloading ${release.file}`);
-		const response = await fetch(new URL(`../${release.file}`, location.href), { cache: "no-cache" });
-		if (!response.ok) throw new Error(`Could not download ${release.file} (HTTP ${response.status}).`);
-		image = new Uint8Array(await response.arrayBuffer());
+		if (!release.loader) throw new Error(`DeltaMM ${v} has no loader files on this site.`);
+		const image = await fetchListed(release.loader.slot, "slot image");
+		const problem = checkSlotImage(image);
+		if (problem) throw new Error(`The published slot image cannot be used: ${problem}.`);
+		const slot = findSlot(image);
+		if (slot.state !== "empty") throw new Error(`The published slot image cannot be used: ${slot.message}.`);
+		if (mode === "usb") {
+			S.base = { image, slot, mode, label: `DeltaMM ${v}`, fileStem: `DeltaMM_${v}_slot` };
+		} else {
+			const stub = await fetchListed(release.loader.stub, "stub");
+			const loader = await fetchListed(release.loader.loader, "loader");
+			const bad = checkStubImage(stub) ?? checkLoaderImage(loader);
+			if (bad) throw new Error(`The published loader files cannot be used: ${bad}.`);
+			S.base = { image, slot, mode, stub, loader, label: `DeltaMM ${v} with the loader`, fileStem: `DeltaMM_${v}_loader` };
+		}
+		log(`${S.base.label}: slot image ${image.length} bytes${S.base.stub ? `, stub ${S.base.stub.length}, loader ${S.base.loader.length}` : ""}, SHA-256 verified, boot slot empty`);
 	}
-	if (image.length !== release.size) throw new Error(`The downloaded image is ${image.length} bytes, the release list says ${release.size}. Reload the page and try again.`);
-	if ((await sha256(image)) !== release.sha256) throw new Error("The downloaded image's SHA-256 does not match the release list. Reload the page and try again.");
-	const slot = findSlot(image);
-	if (slot.state !== "empty") throw new Error(`The published image cannot be used: ${slot.message}.`);
-	const problem = checkImage(image);
-	if (problem) throw new Error(`The published image fails the image check: ${problem}.`);
-	S.base = { image, slot, label: `DeltaMM ${release.version}`, fileStem: `DeltaMM_${release.version}` };
-	log(`${S.base.label}: ${image.length} bytes, SHA-256 verified, boot slot empty at offset 0x${slot.offset.toString(16)}`);
 	await buildPlan();
 }
 
@@ -548,6 +918,9 @@ async function loadOwn(file) {
 	if (file.size > IMAGE_MAX_BYTES) throw new Error(`${file.name} is ${size(file.size)}, more than fits below the radio data (${size(IMAGE_MAX_BYTES)}).`);
 	const image = new Uint8Array(await file.arrayBuffer());
 	if (looksLikeZip(image)) throw new Error(`${file.name} is a zip file. Choose the firmware image (.bin) itself.`);
+	const kind = imageKind(image);
+	if (kind === "slot") throw new Error(`${file.name} is an image for DeltaMM's loader slot. Choose "Update DeltaMM over USB" for it, or "My own build with the loader" for the first install. Nothing is written.`);
+	if (kind === "stub" || kind === "loader") throw new Error(`${file.name} is DeltaMM's ${kind}, not a firmware image. Choose "My own build with the loader" and pick all three files.`);
 	const problem = checkImage(image);
 	if (problem) throw new Error(`${file.name}: ${problem}. Is this a firmware image for the D878UVII?`);
 	const slot = findSlot(image);
@@ -559,8 +932,53 @@ async function loadOwn(file) {
 		!confirm(`${file.name} has no boot slot, so this page cannot tell which radio it is for. Install it only if you are sure it is DeltaMM built for the AT-D878UVII. Continue?`)) {
 		throw new Error(`${file.name}: not installed (no boot slot to identify it).`);
 	}
-	S.base = { image, slot, label: file.name, fileStem: file.name.replace(/\.[^.]*$/, "") };
+	const install = kind === "install";
+	S.base = { image, slot, mode: "plain", label: install ? `${file.name} (DeltaMM with the loader, a first-install image)` : file.name, fileStem: file.name.replace(/\.[^.]*$/, "") };
 	log(`${file.name}: ${image.length} bytes, ${slot.message}`);
+	await buildPlan();
+}
+
+async function loadOwnSlot(file) {
+	S.base = null;
+	S.plan = null;
+	if (file.size > SLOT_CAPACITY) throw new Error(`${file.name} is ${size(file.size)}, more than the loader's spare slot holds (${size(SLOT_CAPACITY)}).`);
+	const image = new Uint8Array(await file.arrayBuffer());
+	const kind = imageKind(image);
+	if (kind === "plain" || kind === "none") throw new Error(`${file.name} is not an image for DeltaMM's loader slot (${kind === "plain" ? "it is a plain image for update mode" : "it has no image info block"}). Build with DMM_LOADER=ON and choose deltamm_loader_slot.bin, or install this one through update mode.`);
+	const problem = checkSlotImage(image);
+	if (problem) throw new Error(`${file.name}: ${problem}.`);
+	const slot = findSlot(image);
+	if (slot.state === "several" || slot.state === "invalid") throw new Error(`${file.name}: ${slot.message}. The page does not install an image with a broken boot slot.`);
+	S.base = { image, slot, mode: "usb", label: `${file.name} (DeltaMM ${readImageInfo(image).version})`, fileStem: file.name.replace(/\.[^.]*$/, "") };
+	log(`${file.name}: ${image.length} bytes, slot image, version ${readImageInfo(image).version}, ${slot.message}`);
+	await buildPlan();
+}
+
+async function loadOwnLoaderSet(files) {
+	S.base = null;
+	S.plan = null;
+	const parts = {};
+	for (const file of files) {
+		const bytes = new Uint8Array(await file.arrayBuffer());
+		const kind = imageKind(bytes);
+		if (!["slot", "stub", "loader"].includes(kind)) {
+			throw new Error(`${file.name} is not one of the three files (${kind === "plain" ? "a plain image for update mode" : kind === "install" ? "a first-install image: choose it under My own build" : "no DeltaMM image info block"}).`);
+		}
+		if (parts[kind]) throw new Error(`Two ${kind} files: ${parts[kind].name} and ${file.name}.`);
+		parts[kind] = { name: file.name, bytes };
+	}
+	const missing = ["stub", "slot", "loader"].filter((k) => !parts[k]);
+	if (missing.length) throw new Error(`Missing: ${missing.map((k) => ({ stub: "dmm_stub.bin", slot: "deltamm_loader_slot.bin", loader: "dmm_loader.bin" })[k]).join(", ")}. Choose all three files at once.`);
+	for (const [kind, check] of [["stub", checkStubImage], ["slot", checkSlotImage], ["loader", checkLoaderImage]]) {
+		const problem = check(parts[kind].bytes);
+		if (problem) throw new Error(`${parts[kind].name}: ${problem}.`);
+	}
+	const image = parts.slot.bytes;
+	const slot = findSlot(image);
+	if (slot.state === "several" || slot.state === "invalid") throw new Error(`${parts.slot.name}: ${slot.message}.`);
+	const version = readImageInfo(image).version;
+	S.base = { image, slot, mode: "loader-install", stub: parts.stub.bytes, loader: parts.loader.bytes, label: `DeltaMM ${version} with the loader (your build)`, fileStem: `DeltaMM_${version}_loader` };
+	log(`Own loader build: stub ${parts.stub.bytes.length}, app ${image.length} (version ${version}), loader ${parts.loader.bytes.length} bytes; ${slot.message}`);
 	await buildPlan();
 }
 
@@ -615,7 +1033,9 @@ async function loadFactoryPlan(files) {
 	log(`Plan: ${S.plan.label}, ${found.cdd.length} bytes`);
 }
 
-/// Works out the image to write from S.base, S.factory and S.noBoot.
+/// Works out the image to write from S.base, S.factory and S.noBoot. The boot
+/// slot is filled the same way in every kind of image; for the first install
+/// with the loader the filled app is then composed with the stub and the loader.
 async function buildPlan() {
 	S.plan = null;
 	const base = S.base;
@@ -638,10 +1058,29 @@ async function buildPlan() {
 	} else {
 		boot = base.slot.state === "filled" ? "included" : "no-slot";
 	}
-	const problem = checkImage(image);
-	if (problem) throw new Error(`The image fails the image check: ${problem}.`);
-	S.plan = { kind: S.choice, label: base.label + (boot === "none" ? " without the boot program (testing only)" : boot === "filled" ? " with the boot program" : ""), image, sha256: await sha256(image), boot, fileStem: base.fileStem + suffix };
-	log(`Plan: ${S.plan.label}, ${image.length} bytes, SHA-256 ${S.plan.sha256}`);
+	const label = base.label + (boot === "none" ? " without the boot program (testing only)" : boot === "filled" ? " with the boot program" : "");
+	const plan = { kind: S.choice, label, boot, fileStem: base.fileStem + suffix };
+	if (base.mode === "usb") {
+		const problem = checkSlotImage(image);
+		if (problem) throw new Error(`The image fails the slot image check: ${problem}.`);
+		Object.assign(plan, { kind: "usb", image, version: readImageInfo(image).version });
+	} else if (base.mode === "loader-install") {
+		const problem = checkSlotImage(image);
+		if (problem) throw new Error(`The image fails the slot image check: ${problem}.`);
+		const set = makeLoaderInstallImage(base.stub, image, base.loader);
+		if (set.length !== INSTALL_IMAGE_BYTES) throw new Error("Internal error: the first-install image has the wrong size.");
+		Object.assign(plan, { kind: "loader-install", image: set, appBytes: image.length, version: readImageInfo(image).version });
+	} else {
+		plan.image = image;
+		plan.version = readImageInfo(image)?.version ?? null;
+	}
+	if (plan.kind !== "usb") {
+		const problem = checkImage(plan.image);
+		if (problem) throw new Error(`The image fails the image check: ${problem}.`);
+	}
+	plan.sha256 = await sha256(plan.image);
+	S.plan = plan;
+	log(`Plan: ${plan.label}, ${plan.image.length} bytes, SHA-256 ${plan.sha256}`);
 }
 
 function simFactoryFile() {
@@ -658,12 +1097,8 @@ function renderConnect() {
 			h("li", {}, "The display stays ", h("strong", {}, "dark"), " and the ", h("strong", {}, "red LED blinks"), ": the radio is in update mode."),
 			h("li", {}, "Click Connect and choose the radio's port (USB serial, 28e9:018a)."),
 		),
-		h("p", { class: "small muted" }, "PTT and PF1 is a different start-up (\"Initialize the radio?\"): press Exit there and start again. The boot loader itself is never written, so a radio in update mode can always be flashed again."),
-		S.sim
-			? h("div", { class: "actions" }, h("span", { class: "small" }, `Simulated radio: ${{ normal: "switched on normally", update: "in update mode", off: "off" }[S.sim.radio.state]}.`),
-				button("Simulate: switch on in update mode", () => { S.sim.radio.powerOn("update"); render(); }),
-				button("Simulate: switch on normally", () => { S.sim.radio.powerOn("normal"); render(); }))
-			: null,
+		h("p", { class: "small muted" }, "PTT and PF1 is a different start-up (\"Initialize the radio?\" with the factory firmware, DeltaMM's loader mode with the loader): switch off and start again. The boot loader itself is never written, so a radio in update mode can always be flashed again."),
+		simRadioControls({ update: true }),
 		work(),
 		h("div", { class: "actions" },
 			button("Connect", () => act(doConnect), "primary"),
@@ -744,7 +1179,8 @@ function renderInstall() {
 				h("p", {}, "The boot loader is never written, so the radio stays in update mode (dark display, red LED). Try again with this image, or install the factory firmware. If the radio was switched off meanwhile, switch it on in update mode again first."),
 				h("div", { class: "actions" }, button("Try again", () => act(retry), "primary"), button("Choose other firmware", () => { closeLink(); go("choose"); })))
 			: [
-				h("p", {}, "Keep the cable connected and do not switch the radio off while the install runs. It takes a minute or two."),
+				h("p", {}, "Keep the cable connected and do not switch the radio off while the install runs. ",
+					p.kind === "loader-install" ? "It writes the whole area of DeltaMM and its loader (964 KB) and takes about a minute." : "It takes a minute or two."),
 				work(),
 				h("div", { class: "actions" }, button(`Install ${p.label}`, () => act(doInstall), "primary")),
 			],
@@ -779,7 +1215,7 @@ async function doInstall(area) {
 		await S.client.write(IMAGE_LOAD_ADDRESS, p.image, { onProgress: progress.update, signal: S.abort.signal });
 		await S.client.finish();
 	} catch (e) {
-		S.installError = e.message.charAt(0).toUpperCase() + e.message.slice(1) + ".";
+		S.installError = capital(e.message) + ".";
 		log(`Install stopped: ${e.message}`);
 		return;
 	}
@@ -788,13 +1224,283 @@ async function doInstall(area) {
 	S.step = "done";
 }
 
-// ---------------------------------------------------------------- 6. done
+// ---------------------------------------------------------------- update over USB: 4. DeltaMM
+
+function renderApp() {
+	const info = S.appInfo;
+	const l = info?.loader;
+	return [
+		safetyNote(),
+		h("p", {}, h("strong", {}, "Switch the radio on normally"), " (DeltaMM running, display lit), connect the USB cable, click Connect and choose the radio's port."),
+		h("p", { class: "small muted" }, "DeltaMM shows two ports with the same name (28e9:018a): if the first does not answer, connect again and choose the other. Nothing is written in this step."),
+		simRadioControls(),
+		info && S.link
+			? h("div", { class: `note ${l.present ? "ok" : "bad"}` },
+				kv([["Running", `DeltaMM ${info.version}`], ["Loader", describeAppLoader(l)], ["New image", S.plan.label]]),
+				!l.present
+					? h("p", {}, "This DeltaMM runs without its loader, so it cannot take an image over USB. Install DeltaMM with the loader once through update mode (choose a release with the loader, or your own build with the loader); later updates then work from here.")
+					: l.trial && l.previousKept
+						? [
+							h("p", {}, h("strong", {}, "The running image is still on trial. "), "Keep it or go back first: the previous image waits in the spare slot, and the new upload would need that slot."),
+							h("div", { class: "actions" }, button("Keep it", () => act(doKeep), "primary"), button("Go back to the previous image", () => act(doGoBack))),
+						]
+						: h("p", {}, "Next, the radio restarts into its loader (the blue LED blinks; the display stays off) and waits for this page. Nothing is written until the whole image has arrived and checked out."))
+			: null,
+		work(),
+		h("div", { class: "actions" },
+			info && S.link && l.present && !(l.trial && l.previousKept) ? button("Restart into the loader", () => act(doRestartIntoLoader), "primary") : null,
+			button(info && S.link ? "Connect again" : "Connect", () => act(doAppConnect), info && S.link ? "" : "primary"),
+			l && !l.present ? button("Choose the install with the loader", () => { closeLink(); S.appInfo = null; choose(availableReleases().some((r) => r.loader) ? "loader-release" : "own-loader"); go("choose"); }) : null,
+			button("Back", () => { closeLink(); go("choose"); }),
+		),
+	];
+}
+
+async function doAppConnect() {
+	await closeLink();
+	S.appInfo = null;
+	const found = await selectDmmPort("app", { orLoader: true });
+	if (found.kind === "loader") {
+		// The radio waits in loader mode already (PTT + PF1, or an earlier restart): go on from there.
+		log("The radio is in DeltaMM's loader mode already");
+		S.usbError = null;
+		S.usbResult = null;
+		go("loader");
+	}
+	await accept(found.kind, found);
+}
+
+async function doRestartIntoLoader() {
+	if (!S.link || !S.appInfo?.loader.present) throw new Error("Connect to DeltaMM first.");
+	await new DeltaMmClient(S.link).enterLoader(false);
+	log("DeltaMM restarts into its loader");
+	await closeLink();
+	S.loaderInfo = null;
+	S.usbError = null;
+	S.usbResult = null;
+	go("loader");
+	startWaiting("loader");
+}
+
+// ---------------------------------------------------------------- update over USB: 5. loader mode
+
+function renderLoader() {
+	const p = S.plan;
+	const info = S.loaderInfo;
+	if (!S.link || !info) {
+		return [
+			h("p", {}, "The radio restarts into DeltaMM's loader: the display stays off and the ", h("strong", {}, "blue LED blinks"), "."),
+			h("div", { class: "note info" },
+				h("p", {}, h("strong", {}, "Select the radio again. "),
+					"In loader mode the radio is a different USB device (\"DeltaMM loader\", serial number DeltaMM-loader), so the browser asks for permission once more. Click the button and choose it from the list."),
+				h("p", { class: "small" }, "If this browser was allowed to use the loader before, the page finds it by itself.")),
+			S.usbError ? h("div", { class: "note bad" }, h("p", {}, h("strong", {}, "The upload stopped. "), S.usbError), h("p", {}, "Nothing was committed: the running image stays. Select the radio in loader mode again and upload again; the part that already arrived is checked and kept.")) : null,
+			S.waiting ? h("p", { class: "small muted" }, `Looking for ${WANT_NAMES[S.waiting.want]} on the ports this page may already use…`) : null,
+			simRadioControls({ normal: false }),
+			work(),
+			h("div", { class: "actions" },
+				button("Select the radio in loader mode", () => act(doSelectLoader), "primary"),
+				button("Back", () => go("app")),
+			),
+			h("p", { class: "small muted" }, "The loader restarts the radio by itself after 60 s without the PC. If the blue LED stopped blinking, go back and restart it into the loader again. With the radio off, holding PTT and PF1 while switching it on also starts the loader."),
+		];
+	}
+	const blocked = trialBlocksUpload(info);
+	const mode = (manual, title, text) =>
+		h("label", { class: "choice" },
+			h("input", { type: "radio", name: "usb-mode", checked: S.usbManual === manual, disabled: S.busy, onchange: () => { S.usbManual = manual; render(); } }),
+			h("strong", {}, title), h("span", { class: "small muted" }, text));
+	return [
+		h("div", { class: "note ok" }, h("strong", {}, "Connected to DeltaMM's loader."), h("ul", { class: "small" }, describeLoaderInfo(info).map((line) => h("li", {}, line)))),
+		blocked
+			? h("div", { class: "note warn" },
+				h("p", {}, h("strong", {}, "The image in the run slot is on trial, and the spare slot holds the only confirmed one. "), "Start the trial image and keep it, or bring the confirmed one back, before sending another."),
+				h("div", { class: "actions" },
+					button("Start the trial image", () => act(() => doLoaderRestart(RESTART_BOOT, { version: info.a.version })), "primary"),
+					button("Bring the confirmed image back", () => act(() => doLoaderRestart(RESTART_ROLLBACK, { rollback: true })))))
+			: [
+				kv([["New image", p.label], ["Size", `${size(p.image.length)} of the spare slot's ${size(info.slotBSize)}`], ["Version", p.version]]),
+				h("div", { class: "choices" },
+					mode(true, "Try it first (recommended)",
+						"The new image runs on trial and stays only when you click Keep it in the next step. Until then every start counts: after 3 starts without Keep it, the loader brings the current image back by itself."),
+					mode(false, "Keep it by itself",
+						"The new image confirms itself once it has run for 60 seconds. If it does not get that far 3 times in a row, the loader brings the current image back."),
+				),
+				S.usbError ? h("div", { class: "note bad" }, h("p", {}, h("strong", {}, "The upload stopped. "), S.usbError), h("p", {}, "Nothing was committed; the running image stays. Upload again: the part that already arrived is checked and kept.")) : null,
+				h("p", {}, "Keep the cable connected. The upload takes about half a minute; then the radio swaps the new image in and restarts (about a minute). The radio's own boot loader and data are not touched."),
+				work(),
+				h("div", { class: "actions" },
+					button(`Upload and start DeltaMM ${p.version}`, () => act(doUpload), "primary"),
+					button("Restart without updating", () => act(() => doLoaderRestart(RESTART_BOOT, { version: info.a.version, cancelled: true })))),
+			],
+	];
+}
+
+async function doSelectLoader() {
+	const found = await selectDmmPort("loader");
+	await accept("loader", found);
+}
+
+async function doUpload(area) {
+	const p = S.plan;
+	if (!S.link || !S.loaderInfo) throw new Error("Select the radio in loader mode first.");
+	if ((await sha256(p.image)) !== p.sha256) throw new Error("The image changed after it was checked. Choose it again.");
+	const problem = checkSlotImage(p.image);
+	if (problem) throw new Error(`The image fails the slot image check: ${problem}.`);
+	const progress = progressView(`Sending DeltaMM ${p.version} to the spare slot`);
+	S.abort = new AbortController();
+	const stop = h("button", { onclick: () => S.abort?.abort() }, "Stop");
+	area.replaceChildren(progress.el, h("div", { class: "actions" }, stop));
+	S.usbError = null;
+	const client = new LoaderClient(S.link);
+	const manual = S.usbManual;
+	let report;
+	try {
+		report = await client.upload(p.image, { manual, onProgress: progress.update, signal: S.abort.signal, log });
+	} catch (e) {
+		S.usbError = capital(e.message) + ".";
+		log(`Upload stopped: ${e.message}`);
+		if (S.link?.closed) {
+			await closeLink();
+			S.loaderInfo = null;
+			startWaiting("loader");
+		} else {
+			S.loaderInfo = await client.info().catch(() => S.loaderInfo);
+		}
+		return;
+	}
+	log(`Uploaded: ${report.writtenChunks} chunks written${report.skippedChunks ? `, ${report.skippedChunks} already there` : ""}${report.retries ? `, ${report.retries} retries` : ""}; committed as ${manual ? "a trial (Keep it confirms)" : "keeping itself after 60 s"}`);
+	S.usbResult = { report, version: p.version, manual };
+	await doLoaderRestart(RESTART_BOOT, { version: p.version });
+}
+
+/// Restarts the loader (@p mode boot or roll back) and waits for DeltaMM.
+async function doLoaderRestart(mode, expect) {
+	await new LoaderClient(S.link).restart(mode);
+	log(mode === RESTART_ROLLBACK ? "The loader brings the confirmed image back and restarts" : "The loader restarts the radio");
+	await closeLink();
+	S.loaderInfo = null;
+	S.appInfo = null;
+	S.usbExpect = expect;
+	S.usbOutcome = null;
+	go("trial");
+	startWaiting("app");
+}
+
+// ---------------------------------------------------------------- update over USB: 6. keep it or go back
+
+function renderTrial() {
+	const e = S.usbExpect ?? {};
+	const info = S.appInfo;
+	if (!S.link || !info) {
+		return [
+			h("p", {}, e.rollback
+				? "The loader brings the previous image back and restarts the radio (about a minute; the red LED is on while it writes)."
+				: e.cancelled ? "The radio restarts the image it has." : "The loader swaps the new image in and restarts the radio (about a minute; the red LED is on while it writes). Then DeltaMM starts."),
+			h("div", { class: "note info" },
+				h("p", {}, h("strong", {}, "Then select the radio again. "),
+					"Running DeltaMM, the radio is again a different USB device from the loader, so click the button and choose DeltaMM's port once the display is lit."),
+				h("p", { class: "small" }, "If this browser was allowed to use DeltaMM's port before, the page finds it by itself.")),
+			S.waiting ? h("p", { class: "small muted" }, `Looking for ${WANT_NAMES[S.waiting.want]} on the ports this page may already use…`) : null,
+			simRadioControls({ normal: false }),
+			work(),
+			h("div", { class: "actions" }, button("Select the radio (DeltaMM)", () => act(doSelectApp), "primary")),
+		];
+	}
+	const l = info.loader;
+	const expected = e.version && !e.rollback;
+	const arrived = !expected || info.version === e.version;
+	const fallback = expected && !arrived;
+	const notes = [];
+	if (fallback) {
+		notes.push(h("p", { class: "note warn" }, h("strong", {}, `The radio runs DeltaMM ${info.version}, not ${e.version}. `),
+			l.fallback ? `The loader brought the previous image back: ${fallbackName(l.fallback)}.` : "The new image did not stay."));
+	} else if (e.cancelled) {
+		notes.push(h("p", { class: "note ok" }, h("strong", {}, `DeltaMM ${info.version} runs, unchanged.`)));
+	} else if (e.rollback) {
+		notes.push(h("p", { class: "note ok" }, h("strong", {}, `Back to DeltaMM ${info.version}. `), l.previousKept ? "The other image is still in the spare slot: Go back again swaps them once more." : ""));
+	} else {
+		notes.push(h("p", { class: "note ok" }, h("strong", {}, `DeltaMM ${info.version} runs.`)));
+	}
+	const trialText = l.manual
+		? h("div", { class: "note info" },
+			h("p", {}, h("strong", {}, `On trial: start ${l.attempts} of ${l.maxAttempts}. `), "Check that the radio works for you: receive (FM and DMR), transmit, your channels. Then:"),
+			h("ul", {},
+				h("li", {}, h("strong", {}, "Keep it"), " confirms the new image; the previous one stays in the spare slot until the next update, so you can still go back later."),
+				h("li", {}, h("strong", {}, "Go back"), " brings the previous image back now."),
+				h("li", {}, "If you do neither, the trial ends by itself: every start of the radio counts, and after ", String(l.maxAttempts), " starts without Keep it the loader brings the previous image back by itself. So a new image that does not start properly cannot leave the radio unusable.")))
+		: h("div", { class: "note info" },
+			h("p", {}, h("strong", {}, `On trial: start ${l.attempts} of ${l.maxAttempts}. `), `It keeps itself once it has run for 60 seconds${S.sim ? ` (${Math.round(S.sim.radio.confirmAfterMs / 1000)} s in practice mode)` : ""}; Keep it does that now. If it does not run that long ${l.maxAttempts} times, the loader brings the previous image back.`));
+	return [
+		...notes,
+		kv([["Running", `DeltaMM ${info.version}`], ["Loader", describeAppLoader(l)]]),
+		l.trial ? trialText : null,
+		simRadioControls({ normal: false, cycle: l.trial }),
+		work(),
+		h("div", { class: "actions" },
+			l.trial ? button("Keep it", () => act(doKeep), "primary") : null,
+			l.previousKept ? button(l.trial ? "Go back" : "Go back to the previous image", () => act(doGoBack)) : null,
+			button("Check again", () => act(doRefreshApp)),
+			button(l.trial ? "Finish without deciding" : "Finish", () => {
+				S.usbOutcome = fallback ? "fallback" : e.rollback ? "back" : l.trial ? "trial" : e.cancelled ? "unchanged" : "kept";
+				closeLink();
+				go("done");
+			}, l.trial ? "" : "primary"),
+		),
+	];
+}
+
+async function doSelectApp() {
+	const found = await selectDmmPort("app");
+	await accept("app", found);
+}
+
+async function doRefreshApp() {
+	if (!S.link || S.link.closed) {
+		await closeLink();
+		S.appInfo = null;
+		startWaiting("app");
+		return;
+	}
+	S.appInfo = await new DeltaMmClient(S.link).info();
+	log(`DeltaMM ${S.appInfo.version}: ${describeAppLoader(S.appInfo.loader)}`);
+}
+
+async function doKeep() {
+	const client = new DeltaMmClient(S.link);
+	await client.confirm();
+	S.appInfo = await client.info();
+	log(`Kept DeltaMM ${S.appInfo.version}: ${describeAppLoader(S.appInfo.loader)}`);
+	if (S.step === "trial") {
+		S.usbOutcome = "kept";
+		await closeLink();
+		go("done");
+	}
+}
+
+async function doGoBack() {
+	const info = await new DeltaMmClient(S.link).info();
+	if (!info.loader.previousKept) throw new Error("The radio keeps no previous image to go back to.");
+	await new DeltaMmClient(S.link).enterLoader(true);
+	log("DeltaMM restarts into the loader to bring the previous image back");
+	await closeLink();
+	S.appInfo = null;
+	S.usbExpect = { rollback: true };
+	go("trial");
+	startWaiting("app");
+}
+
+// ---------------------------------------------------------------- done
 
 function renderDone() {
 	const p = S.plan;
+	if (p.kind === "usb") return renderUsbDone();
 	const factory = p.kind === "factory";
 	return [
 		h("p", { class: "note ok" }, h("strong", {}, "Done. "), `${p.label} is installed. The radio restarts by itself with the new firmware.`),
+		p.kind === "loader-install"
+			? h("p", { class: "note info" }, "At its first start DeltaMM's loader checks the installed image and adopts it as confirmed. From now on, choose ", h("strong", {}, "Update DeltaMM over USB (no keys)"), " for new versions: no key combination, and the previous image is kept to go back to.")
+			: null,
 		h("h3", {}, "What to check"),
 		h("ul", {},
 			h("li", {}, "The display lights up within a few seconds. If it stays dark with the red LED blinking, the radio is still in update mode: install again."),
@@ -813,8 +1519,39 @@ function renderDone() {
 		),
 		h("p", {}, "If something is wrong, you can always go back: start this page again and choose Factory firmware."),
 		S.backup ? h("p", { class: "small muted" }, `Keep your backup file ${S.backup.fileName}.`) : null,
-		h("div", { class: "actions" }, button("Start over", () => location.reload())),
+		h("div", { class: "actions" }, button("Start over", startOver)),
 	];
+}
+
+function renderUsbDone() {
+	const info = S.appInfo;
+	const text = {
+		kept: `DeltaMM ${info?.version ?? S.plan.version} is installed and kept. The previous image stays in the spare slot until the next update.`,
+		trial: `DeltaMM ${info?.version ?? S.plan.version} runs on trial. Keep it later from this page (Update over USB, then Keep it), or let it go: after 3 starts without Keep it the loader brings the previous image back by itself.`,
+		back: `The radio runs DeltaMM ${info?.version ?? ""} again, the image from before.`,
+		fallback: `The new image did not stay; the radio runs DeltaMM ${info?.version ?? ""}, the image from before.`,
+		unchanged: `Nothing was updated; the radio runs DeltaMM ${info?.version ?? ""} as before.`,
+	}[S.usbOutcome] ?? "Done.";
+	return [
+		h("p", { class: `note ${S.usbOutcome === "fallback" ? "warn" : "ok"}` }, h("strong", {}, "Done. "), text),
+		h("ul", {},
+			h("li", {}, "FM and DMR receive: listen to channels you know."),
+			h("li", {}, "Your channels and settings: open the ", h("a", { href: "../codeplug/" }, "codeplug editor"), "."),
+		),
+		h("p", {}, "Update mode (PTT + PF3 at power-on) stays the way back to any firmware, the factory one included."),
+		h("div", { class: "actions" }, button("Start over", startOver)),
+	];
+}
+
+/// Back to the choice; in practice mode the simulated radio keeps what it has.
+function startOver() {
+	if (!S.sim) {
+		location.reload();
+		return;
+	}
+	closeLink();
+	Object.assign(S, { choice: null, base: null, plan: null, noBoot: false, installError: null, appInfo: null, loaderInfo: null, usbError: null, usbResult: null, usbExpect: null, usbOutcome: null, running: null });
+	go("choose");
 }
 
 // ---------------------------------------------------------------- start
@@ -824,8 +1561,8 @@ async function loadReleases() {
 		const response = await fetch(new URL("../data/releases.json", location.href), { cache: "no-cache" });
 		if (!response.ok) throw new Error(`HTTP ${response.status}`);
 		const list = await response.json();
-		if (list.format !== 1 || !Array.isArray(list.releases)) throw new Error("unknown format");
-		S.releases = list.releases;
+		if (![1, 2].includes(list.format) || !Array.isArray(list.releases)) throw new Error("unknown format");
+		S.releases = list.releases.map((r) => (r.loader?.slot && r.loader?.stub && r.loader?.loader ? r : { ...r, loader: undefined }));
 	} catch (e) {
 		S.releasesError = `The release list could not be loaded (${e.message}).`;
 		log(S.releasesError);
@@ -833,27 +1570,58 @@ async function loadReleases() {
 }
 
 async function startSim(fault) {
-	const radio = new SimRadio({ yieldEvery: 16 });
+	const releaseImage = makeSimImage();
+	const crash = fault === "crash";
+	const version = crash ? "0.0.1-practice-crash" : "0.0.1-practice";
+	const files = {
+		plain: releaseImage,
+		slot: makeSimSlotImage({ version }),
+		stub: makeSimStub({ version }),
+		loader: makeSimLoaderImage({ version }),
+	};
+	const factory = await makeSimFactory();
+	const withLoader = ["loader", "cut", "crash"].includes(fault);
+	const options = { yieldEvery: 16, restartMs: 1200, confirmAfterMs: 20000 };
+	if (fault === "cut") options.cutAfterWrites = 20;
+	// A radio with the loader runs an older practice image, its boot slot filled from the simulated AnyTone file.
+	const radio = withLoader ? SimRadio.withLoader(fillSlot(makeSimSlotImage({ version: "0.0.0-practice", seed: 3 }), factory.program), options) : new SimRadio(options);
 	if (fault === "nak") radio.refuseFrame = 2000;
 	if (fault === "silent") radio.silentFrame = 2000;
 	if (fault === "model") radio.bootModel = "D878UV";
-	const releaseImage = makeSimImage();
+	radio.onEvent = (text) => {
+		log(`(practice radio) ${text}`);
+		if (!S.busy) setTimeout(render);
+	};
+	const listed = async (key) => ({ sim: key, file: `practice/${key}.bin`, size: files[key].length, sha256: await sha256(files[key]) });
 	S.sim = {
 		radio,
-		factory: await makeSimFactory(),
-		releaseImage,
-		release: { version: "0.0.0-practice", date: "2026-01-01", sim: true, size: releaseImage.length, sha256: await sha256(releaseImage), notes: "A synthetic image for the practice mode: it would not run on a radio." },
+		factory,
+		files,
+		permitted: new Set(), // the kinds of port the "browser" was allowed to use
+		release: {
+			version, date: "2026-01-01", sim: true, size: releaseImage.length, sha256: await sha256(releaseImage),
+			notes: "Synthetic images for the practice mode: they would not run on a radio." + (crash ? " The image for the loader crashes at every start." : ""),
+			loader: { slot: await listed("slot"), stub: await listed("stub"), loader: await listed("loader") },
+		},
 	};
-	log(`Practice mode${fault ? ` (${fault})` : ""}: simulated radio, switched on normally`);
+	log(`Practice mode${fault ? ` (${fault})` : ""}: simulated radio, switched on normally${withLoader ? ", running DeltaMM 0.0.0-practice with its loader" : ""}`);
 	globalThis.flasherPractice = S; // for poking at the practice mode from the browser console
 }
 
 window.addEventListener("hashchange", () => location.reload());
+if (!simMatchHash() && serialSupported()) {
+	navigator.serial.addEventListener("disconnect", (event) => {
+		if (S.link && S.link.port === event.target) radioWentAway();
+	});
+}
 window.addEventListener("beforeunload", (event) => {
 	if (S.busy) event.preventDefault();
 });
 
-const simMatch = /^#sim(?:=(\w+))?$/.exec(location.hash);
+function simMatchHash() {
+	return /^#sim(?:=(\w+))?$/.exec(location.hash);
+}
+const simMatch = simMatchHash();
 if (simMatch) await startSim(simMatch[1] ?? "");
 render();
 await loadReleases();

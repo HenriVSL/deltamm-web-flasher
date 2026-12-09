@@ -7,7 +7,9 @@ A static site for the AnyTone AT-D878UVII running
   calibration backup, or a complete one with the system area and the
   codeplug as an editor image file), then install
   DeltaMM, or the factory firmware, through the boot loader's update mode
-  (power on holding PTT and PF3), over Web Serial.
+  (power on holding PTT and PF3), over Web Serial. With DeltaMM's loader
+  installed (once, through update mode), later updates go over USB with no
+  keys: upload, try the new image, keep it or go back (`static/js/flasher/loader.js`).
 - **Combiner**: published DeltaMM images ship with the SCT3258 baseband
   boot program left out (`docs/boot-slot.md`). The page cuts it out of the
   visitor's own AnyTone firmware file and fills the slot in the browser,
@@ -39,3 +41,16 @@ node tools/import_firmware.mjs <path/to/DeltaMM_x.y.z.bin> --version x.y.z
 
 It refuses an image whose slot is missing or filled, copies it to
 `firmware/d878uv2/` and adds it to `data/releases.json`.
+
+To offer DeltaMM's loader with the release, add the three files of a
+`DMM_LOADER` build (also without `DMM_STOCK_FIRMWARE`):
+
+```sh
+node tools/import_firmware.mjs <DeltaMM_x.y.z.bin> --version x.y.z \
+    --slot <build>/deltamm_loader_slot.bin --stub <build>/dmm_stub.bin --loader <build>/dmm_loader.bin
+```
+
+The page uses the slot image for updates over USB and composes stub + slot
+image + loader for the first install, byte for byte as
+`dmm-radio prepare --loader`. `node tools/import_firmware.mjs --check`
+checks every listed file.

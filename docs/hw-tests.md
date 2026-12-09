@@ -36,6 +36,32 @@ as the way back.
       second `UPDATE` on the same port.
 - [ ] Factory firmware (the AnyTone zip) as-is, then DeltaMM again.
 
+## 2b. Flasher: DeltaMM's loader
+
+The modules ran against the C++ `loader_sim` (`tests/flasher_loader_cxx.test.mjs`,
+and `tools/dev/radio.mjs update/confirm/rollback/loader-info --port <pty>`);
+not yet against a radio, and the Chrome port selection not at all.
+
+- [ ] Install DeltaMM with the loader (update mode): the composed image's
+      SHA-256 equals `dmm-radio prepare --loader`'s `.CDD` for the same
+      three files (download the `.bin` from the page); the radio starts
+      DeltaMM and `dmm-radio info` shows the loader, image confirmed.
+- [ ] "Check the radio": factory firmware, DeltaMM without the loader and
+      DeltaMM with the loader are told apart.
+- [ ] Update over USB: Restart into the loader; Chrome asks again for the
+      "DeltaMM loader" port (Select the radio in loader mode); upload,
+      commit as a trial; after the swap the page finds DeltaMM again by
+      itself (or after Select the radio); Keep it. The second update finds
+      the loader without asking.
+- [ ] Trial fallback: update as a trial, switch the radio off and on three
+      times without Keep it: the previous image comes back, the page names
+      the fallback.
+- [ ] Go back after Keep it; Go back again swaps once more.
+- [ ] Unplug the cable during the upload; plug it in, Select the radio in
+      loader mode again, upload: the page reports the chunks already there.
+- [ ] `radio.mjs update --release <v> --factory <zip>` and `confirm`,
+      `rollback`, `loader-info` on the radio.
+
 ## 3. Codeplug editor
 
 - [ ] DeltaMM, radio on normally: Read from radio. Counts of channels,
