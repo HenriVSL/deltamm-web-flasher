@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { loadBackupFile } from "../static/js/flasher/backup.js";
 import { setupPage } from "./flasher_page.mjs";
 
-const { downloads, store, all, idle, text, pick, click } = setupPage("#sim");
+const { downloads, store, all, idle, text, pick, click, advanced } = setupPage("#sim");
 
 test("practice mode: backup, combine, install", async () => {
 	await import("../static/js/flasher/app.js");
@@ -45,6 +45,7 @@ test("practice mode: backup, combine, install", async () => {
 	await click(/^Continue$/);
 	assert.equal(S.step, "choose");
 
+	advanced();
 	const release = all().find((e) => e.tagName === "INPUT" && e.value === "release");
 	release.checked = true;
 	release.fire("change");

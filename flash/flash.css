@@ -45,3 +45,6 @@
 .log-card summary { cursor: pointer; font-weight: 600; }
 .file-pick { display: block; margin: var(--space-2) 0; }
 .checks { list-style: none; padding-left: 0; }
+
+.advanced-toggle { display: block; margin: var(--space-3) 0 var(--space-2); }
+.choices.advanced { border-left: 3px solid var(--border); padding-left: var(--space-3); }

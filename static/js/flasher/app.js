@@ -101,6 +101,7 @@ const S = {
 	base: null, // the DeltaMM image before its slot is filled: { image, slot, label, fileStem, mode, stub, loader }
 	factory: null, // the visitor's AnyTone file: { name, cdd, spi, cdi, program, entry }
 	noBoot: false, // the visitor confirmed installing with the slot empty (testing only)
+	advanced: globalThis.localStorage?.getItem?.("flasher.advanced") === "1", // own builds, plain installs, no boot program
 	plan: null,
 	link: null,
 	client: null,
@@ -633,20 +634,34 @@ function renderChoose() {
 		h("label", { class: "choice" },
 			h("input", { type: "radio", name: "choice", value, checked: S.choice === value, disabled: disabled || S.busy, onchange: () => choose(value) }),
 			h("strong", {}, title), h("span", { class: "small muted" }, text));
-	const noLoaderRelease = "No release with DeltaMM's loader is published on this site yet. Use your own build.";
+	// Install DeltaMM: with the loader when a release has it, else plain.
+	const installChoice = withLoader.length ? "loader-release" : "release";
 	return [
 		runningCard(),
 		h("div", { class: "choices" },
-			choice("usb", "Update DeltaMM over USB (no keys)",
-				"For a radio that already runs DeltaMM with its loader: the new image goes in over USB while the radio is on, you try it, then keep it or go back. No key combination, about a minute."),
-			choice("release", "DeltaMM release", releases.length ? `Through update mode (PTT + PF3). Published images: ${releases.map((r) => r.version).join(", ")}.` : S.releasesError ?? "No release is published on this site yet. Use your own build.", !releases.length),
-			choice("loader-release", "DeltaMM release with the loader",
-				withLoader.length ? `Through update mode, once (about a minute): DeltaMM and its loader, so later updates go over USB without keys. Releases: ${withLoader.map((r) => r.version).join(", ")}.` : noLoaderRelease,
-				!withLoader.length),
-			choice("own", "My own build", "A DeltaMM image (.bin) you built yourself, through update mode."),
-			choice("own-loader", "My own build with the loader", "The three files of a DMM_LOADER build (dmm_stub.bin, deltamm_loader_slot.bin, dmm_loader.bin), through update mode."),
-			choice("factory", "Factory firmware", "AnyTone's firmware, to go back. The release .zip or its .CDD file."),
+			choice("usb", "Update DeltaMM",
+				"The radio already runs DeltaMM (installed with this page): the new version goes in over USB while the radio is on. No keys to hold; you try it, then keep it or go back. About a minute."),
+			choice(installChoice, "Install DeltaMM",
+				releases.length
+					? `From the factory firmware or an older DeltaMM: through update mode (power on holding PTT + PF3), once. Later updates are "Update DeltaMM". Newest: DeltaMM ${(withLoader[0] ?? releases[0]).version}.`
+					: S.releasesError ?? "No release is published on this site yet.",
+				!releases.length),
+			choice("factory", "Install stock firmware", "Back to AnyTone's own firmware, from their release .zip or its .CDD file, through update mode."),
 		),
+		h("label", { class: "small advanced-toggle" },
+			h("input", { type: "checkbox", id: "advanced-options", checked: S.advanced, disabled: S.busy, onchange: (e) => {
+				S.advanced = e.target.checked;
+				try { localStorage.setItem("flasher.advanced", S.advanced ? "1" : "0"); } catch {}
+				if (!S.advanced && ["release", "own", "own-loader"].includes(S.choice) && S.choice !== installChoice) choose(null);
+				else render();
+			} }),
+			" Show advanced options (your own builds, an install without the loader, an install without AnyTone's boot program)"),
+		S.advanced
+			? h("div", { class: "choices advanced" },
+				installChoice !== "release" ? choice("release", "DeltaMM without the loader", releases.length ? `Through update mode. Every later update needs update mode too. Releases: ${releases.map((r) => r.version).join(", ")}.` : "No release is published on this site yet.", !releases.length) : null,
+				choice("own", "My own build", "A DeltaMM image (.bin) you built yourself, through update mode."),
+				choice("own-loader", "My own build with the loader", "The three files of a DMM_LOADER build (dmm_stub.bin, deltamm_loader_slot.bin, dmm_loader.bin), through update mode."))
+			: null,
 		S.choice === "release" ? chooseRelease(releases, "plain") : null,
 		S.choice === "loader-release" ? chooseRelease(withLoader, "loader-install") : null,
 		S.choice === "usb" ? chooseUsb(withLoader) : null,
@@ -663,10 +678,10 @@ function renderChoose() {
 function runningCard() {
 	const r = S.running;
 	const advice = r && {
-		"loader-app": ["ok", "Use Update DeltaMM over USB (no keys)."],
-		"loader-mode": ["ok", "Use Update DeltaMM over USB (no keys)."],
-		dmm: ["info", "To update without keys from now on, install DeltaMM with the loader once (a release with the loader, or your own build with the loader). A plain install works as before."],
-		factory: ["info", "Install DeltaMM through update mode: with the loader (later updates over USB without keys), or plain."],
+		"loader-app": ["ok", "Choose Update DeltaMM."],
+		"loader-mode": ["ok", "Choose Update DeltaMM."],
+		dmm: ["info", "This DeltaMM has no loader yet: choose Install DeltaMM once; after that, Update DeltaMM works without keys."],
+		factory: ["info", "Choose Install DeltaMM."],
 		unknown: ["warn", "Switch the radio on normally (display lit) and check again. If it runs DeltaMM, it has two ports with the same name: choose the other one."],
 	}[r.kind];
 	return h("div", { class: "card" },
@@ -744,10 +759,11 @@ function chooseRelease(releases, mode) {
 function chooseUsb(releases) {
 	const source = (value, title, disabled = false) =>
 		h("label", {}, h("input", { type: "radio", name: "usb-source", value, checked: S.usbSource === value, disabled: disabled || S.busy, onchange: () => { S.usbSource = value; S.base = null; S.plan = null; render(); } }), " ", title);
-	if (!releases.length && S.usbSource === "release") S.usbSource = "own";
+	if (!S.advanced) S.usbSource = "release";
+	else if (!releases.length && S.usbSource === "release") S.usbSource = "own";
 	return h("div", {},
 		h("p", { class: "small" }, "Needs DeltaMM with its loader on the radio (installed once through update mode). The next steps check that before anything is sent."),
-		h("div", { class: "actions" }, source("release", "A published release", !releases.length), source("own", "My own build (deltamm_loader_slot.bin)")),
+		S.advanced ? h("div", { class: "actions" }, source("release", "A published release", !releases.length), source("own", "My own build (deltamm_loader_slot.bin)")) : null,
 		S.usbSource === "release" ? chooseRelease(releases, "usb") : null,
 		S.usbSource === "own"
 			? h("div", {},
@@ -807,7 +823,8 @@ function chooseBootProgram() {
 			: [
 				filePicker("Your AnyTone firmware file:", ".zip,.CDD,.cdd,.spi,.SPI,.CDI,.cdi", (files) => loadFactoryForSlot(files), { multiple: true }),
 				S.sim ? h("div", { class: "actions" }, button("Use the simulated AnyTone .zip", () => act(() => loadFactoryForSlot(simFactoryFile())))) : null,
-				S.noBoot
+				!S.advanced ? null
+				: S.noBoot
 					? h("p", { class: "note bad" }, "Installing without the boot program, for testing only: the radio will have no receive audio, neither DMR nor FM. Choose an AnyTone file above to add the boot program after all.")
 					: confirmBox(
 						"For testing only: I understand that without the boot program the radio has no receive audio at all, neither DMR nor FM (FM audio also passes through the baseband chip; only beeps are heard), until I install an image with the boot program.",

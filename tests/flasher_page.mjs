@@ -94,6 +94,15 @@ export function setupPage(hash) {
 		input.checked = true;
 		input.fire("change");
 	}
+	/// Ticks "Show advanced options" on the choose step.
+	function advanced() {
+		const box = all().find((e) => e.tagName === "INPUT" && e.attrs.id === "advanced-options");
+		assert.ok(box, "no advanced options checkbox");
+		if (!box.checked) {
+			box.checked = true;
+			box.fire("change");
+		}
+	}
 	async function click(re) {
 		const button = all().find((e) => e.tagName === "BUTTON" && re.test(e.textContent));
 		assert.ok(button, `no button ${re} (step ${globalThis.flasherPractice.step}, error ${globalThis.flasherPractice.error})`);
@@ -109,5 +118,5 @@ export function setupPage(hash) {
 		}
 		assert.fail(`timed out waiting for ${what} (step ${globalThis.flasherPractice.step}, error ${globalThis.flasherPractice.error})`);
 	}
-	return { body, downloads, store, all, idle, text, pick, click, until };
+	return { body, downloads, store, all, idle, text, pick, click, until, advanced };
 }

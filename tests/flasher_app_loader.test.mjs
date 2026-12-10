@@ -13,7 +13,7 @@ import { crc32 } from "../static/js/bytes.js";
 import { makeSimImage, makeSimSlotImage } from "../static/js/flasher/sim.js";
 import { setupPage } from "./flasher_page.mjs";
 
-const { all, idle, text, pick, click, until } = setupPage("#sim=loader");
+const { all, idle, text, pick, click, until, advanced } = setupPage("#sim=loader");
 
 test("practice mode: update over USB with DeltaMM's loader", async () => {
 	await import("../static/js/flasher/app.js");
@@ -116,6 +116,7 @@ test("practice mode: update over USB with DeltaMM's loader", async () => {
 	// The visitor's own slot image, which crashes at every start: the loader brings the previous one back.
 	await click(/Start over/);
 	pick("choice", "usb");
+	advanced();
 	pick("usb-source", "own");
 	const input = all().find((e) => e.tagName === "INPUT" && e.attrs.type === "file");
 	input.files = [new File([makeSimSlotImage({ version: "0.0.2-crash", seed: 9 })], "deltamm_loader_slot.bin")];
@@ -137,6 +138,7 @@ test("practice mode: update over USB with DeltaMM's loader", async () => {
 	// A plain image is refused for the update over USB.
 	await click(/Start over/);
 	pick("choice", "usb");
+	advanced();
 	pick("usb-source", "own");
 	const own = all().find((e) => e.tagName === "INPUT" && e.attrs.type === "file");
 	own.files = [new File([makeSimImage({ size: 200 * 1024, slotAt: 0x10000 })], "deltamm.bin")];
