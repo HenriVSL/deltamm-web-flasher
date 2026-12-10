@@ -760,7 +760,7 @@ function chooseUsb(releases) {
 
 function chooseOwn() {
 	return h("div", {},
-		filePicker("Your DeltaMM image (.bin):", ".bin,.BIN,.CDD,.cdd", (file) => loadOwn(file)),
+		filePicker("Your DeltaMM image (.bin):", ".bin,.BIN", (file) => loadOwn(file)),
 		S.base ? h("p", { class: "note ok" }, `✓ ${S.base.label}: ${size(S.base.image.length)}, ${S.base.slot.message}.`) : null,
 		S.base?.slot.state === "missing"
 			? h("p", { class: "note warn" }, "This image has no boot slot (a build from before the slot existed, or not a DeltaMM image). It is installed as it is; whether receive audio and DMR work depends on how it was built.")
@@ -777,10 +777,20 @@ function chooseOwnLoader() {
 	);
 }
 
+/// The AnyTone files the page recognises, with their names where known.
+function factoryFileList() {
+	return h("div", { class: "small muted" },
+		h("p", {}, "Choose AnyTone's release .zip as downloaded, or the .CDD file taken out of it (the .spi and .CDI are not needed). Recognised by content, so a renamed file works too:"),
+		h("ul", {}, FACTORY_FILES.map((f) =>
+			h("li", {}, f.name, f.zip ? [": ", h("code", {}, f.zip), ", or from it ", h("code", {}, f.cdd)] : null))),
+	);
+}
+
 function chooseFactory() {
 	return h("div", {},
 		filePicker("AnyTone's D878UVII firmware: the release .zip as downloaded, or the .CDD file (with its .spi and .CDI if you have them):",
 			".zip,.CDD,.cdd,.spi,.SPI,.CDI,.cdi", (files) => loadFactoryPlan(files), { multiple: true }),
+		factoryFileList(),
 		S.sim ? h("div", { class: "actions" }, button("Use the simulated AnyTone .zip", () => act(() => loadFactoryPlan(simFactoryFile())))) : null,
 		h("p", { class: "small muted" }, "Installing the factory firmware also removes DeltaMM's loader, if it is installed."),
 	);
@@ -791,7 +801,7 @@ function chooseBootProgram() {
 	return h("div", { class: "card" },
 		h("h3", {}, "Add the baseband boot program"),
 		h("p", {}, "The radio's baseband chip (SCT3258) carries both DMR and FM receive audio, and it needs a 2 KB boot program at every start. It belongs to AnyTone, so it is not on this site: the page takes it from AnyTone's firmware file on your computer and adds it to the image here in the browser. Nothing is uploaded."),
-		h("p", { class: "small muted" }, `Works with: ${FACTORY_FILES.map((x) => x.name).join(", ")}. Choose the release .zip as downloaded from AnyTone, or the .CDD file from it.`),
+		factoryFileList(),
 		f?.program
 			? h("p", { class: "note ok" }, `✓ Boot program taken from ${f.entry.name} (${f.name}), SHA-256 checked.`)
 			: [

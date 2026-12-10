@@ -34,7 +34,7 @@ export const PROGRAM_SHA256 = "743515b9f7cd90737c1fff29b652b7558bc5a56487ec38df4
 export const FACTORY_FILES = [
 	{ name: "D878UVII V3.06", sha256: "0973126fc33fda1d734dbc064852648710de52f44c2bc7df07bc9fd4272cfef8", offset: 0xdbad2 },
 	{ name: "D878UVII V3.08N", sha256: "97d1d8428f3865f7db2612ee144a65a9d42db562c563363e5d69423d1e37b536", offset: 0xdbb42 },
-	{ name: "D878UVII V4.00", sha256: "8f840cfcfc1bb9acab65429ced211481eeb80079725ec46cf225afce071afeeb", offset: 0xd9cc6 },
+	{ name: "D878UVII V4.00", sha256: "8f840cfcfc1bb9acab65429ced211481eeb80079725ec46cf225afce071afeeb", offset: 0xd9cc6, zip: "D878UVII PLUS V4.00 official release 250815.zip", cdd: "D878UVII_V4.00 FW/D878UVII_V4.00_20250725.CDD" },
 ];
 
 /// The factory-table entry for @p cdd, or null when it is not a known file.
