@@ -10,6 +10,9 @@
 //   radio.mjs backup <out.zip> [--quick]    the flasher's backup
 //   radio.mjs read <out.d878img>            the editor's codeplug read
 //   radio.mjs edit-test                     rename channel 1, write, read back, restore
+//   radio.mjs prefs                         DeltaMM's settings record, decoded
+//   radio.mjs set-offset <Hz|default>       set DeltaMM's frequency offset through the editor's
+//                                           read, encode and write, then read it back
 //   radio.mjs flash --release <version> --factory <AnyTone .zip|.CDD>
 //   radio.mjs flash --factory-only <AnyTone .zip|.CDD>
 //   radio.mjs flash --bin <image.bin> [--factory <file>]
@@ -44,7 +47,9 @@ import { checkSlotImage, makeLoaderInstallImage, readImageInfo, checkStubImage, 
 import { ProgrammingSession } from "../../static/js/codeplug/protocol.js";
 import { readCodeplug, writePlan, writeCodeplug } from "../../static/js/codeplug/plan.js";
 import { CodeplugImage } from "../../static/js/codeplug/image.js";
-import { decode, encode } from "../../static/js/codeplug/model.js";
+import { changes, decode, encode } from "../../static/js/codeplug/model.js";
+import * as L from "../../static/js/codeplug/layout.js";
+import { FIELDS as DMM_FIELDS, offsetText, roundOffset, valueText } from "../../static/js/codeplug/dmm_prefs.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const args = process.argv.slice(2);
@@ -393,6 +398,8 @@ async function loaderInfo() {
 
 const commands = {
 	update,
+	prefs,
+	"set-offset": setOffset,
 	confirm,
 	rollback,
 	"loader-info": loaderInfo,
@@ -461,6 +468,56 @@ const commands = {
 	},
 };
 
+function printPrefs(p) {
+	log(`DeltaMM settings record at 0x${L.DMM_PREFS.toString(16)}: ${p.state}${p.problem ? ` (${p.problem})` : ""}${p.length != null ? `, ${p.length} field bytes` : ""}`);
+	if (p.state !== "valid") return;
+	for (const f of DMM_FIELDS) log(`  ${f.label.padEnd(32)} ${valueText(f.key, p.values[f.key])}`);
+}
+
+async function prefs() {
+	const p = decode(await withSession((s) => readCodeplug(s, { onProgress: progress("read") }))).dmmPrefs;
+	printPrefs(p);
+	return p;
+}
+
+async function setOffset() {
+	const arg = args[1];
+	if (arg == null) throw new Error("set-offset <Hz|default>");
+	let hz = null;
+	if (arg !== "default") {
+		if (!/^[+-]?\d+(\.\d+)?$/.test(arg)) throw new Error(`not a number of hertz: ${arg}`);
+		const r = roundOffset(Number(arg));
+		if (r.clamped) log(`limited to ${offsetText(r.hz)}`);
+		hz = r.hz;
+	}
+	const original = await withSession((s) => readCodeplug(s, { onProgress: progress("read") }));
+	const m = decode(original);
+	printPrefs(m.dmmPrefs);
+	if (m.dmmPrefs.state === "invalid") throw new Error("the record is not valid; the editor does not overwrite it from here");
+	m.dmmPrefs.offsetHz = hz;
+	if (!changes(m).dmmPrefs.changed) {
+		log("the radio already holds this offset; nothing written");
+		return;
+	}
+	const edited = encode(m, original.clone());
+	const rows = writePlan(edited, original);
+	log(`frequency offset -> ${hz == null ? "the firmware's default" : `${hz} Hz (applied ${offsetText(hz)})`}: rows ${rows.map((a) => a.toString(16)).join(", ")} change`);
+	await waitForCps(30);
+	const done = await withSession((s) => writeCodeplug(s, edited, original, rows, { onProgress: progress("write") }));
+	log(`wrote ${done.written.length} rows in ${done.blocks.length} block(s): ${done.blocks.map((b) => b.toString(16)).join(", ")}`);
+	log("written; waiting for the radio to restart");
+	await waitForCps(30);
+	const after = await withSession((s) => readCodeplug(s, { onProgress: progress("read back") }));
+	const p = decode(after).dmmPrefs;
+	printPrefs(p);
+	if (p.state !== "valid" && hz != null) throw new Error("read back: no valid record");
+	if ((p.offsetHz ?? null) !== hz) throw new Error(`read back offset ${p.offsetHz}, wanted ${hz}`);
+	const others = [...after.addresses()].filter(
+		(a) => original.has(a, 16) && !rows.includes(a) && !equal(after.get(a, 16), original.get(a, 16)),
+	);
+	log(`read back: offset ok; other rows differing from the first read: ${others.map((a) => a.toString(16)).join(", ") || "none"}`);
+}
+
 /// Waits for the radio's data port after a session: the factory firmware
 /// restarts after every END, DeltaMM after END following writes. Does not
 /// talk to the radio (a probe would need END, which restarts it again).
@@ -479,7 +536,7 @@ async function waitForCps(seconds) {
 
 const cmd = commands[args[0]] ?? (args[0] === "flash" ? flash : null);
 if (!cmd) {
-	console.error("commands: ports, identify, backup, read, edit-test, flash, update, confirm, rollback, loader-info");
+	console.error("commands: ports, identify, backup, read, edit-test, prefs, set-offset, flash, update, confirm, rollback, loader-info");
 	process.exit(2);
 }
 cmd().then(

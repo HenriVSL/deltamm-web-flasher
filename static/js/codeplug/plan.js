@@ -194,9 +194,13 @@ export async function writeCodeplug(session, image, base, rows, { onProgress = (
 /// For an image that did not come from this radio (a file): @p radio is a
 /// fresh read of the radio; the file's rows are laid over it. The caller
 /// then encodes the model onto the result with the contact tables rebuilt.
+/// DeltaMM's preferences record stays the radio's own: its frequency
+/// offset corrects that one radio's reference, and a file may come from
+/// another radio. Edits to it go on top (model.carryDmmPrefs).
 export function overlay(radio, file) {
 	const out = radio.clone();
-	for (const a of file.addresses()) out.rows.set(a, file.rows.get(a).slice());
+	const own = (a) => a >= L.DMM_PREFS && a < L.DMM_PREFS + L.DMM_PREFS_BYTES && radio.has(a, L.ROW);
+	for (const a of file.addresses()) if (!own(a)) out.rows.set(a, file.rows.get(a).slice());
 	out.meta = { ...radio.meta };
 	return out;
 }

@@ -15,6 +15,7 @@ import { FakeLink } from "../serial.js";
 import { CodeplugImage } from "./image.js";
 import * as L from "./layout.js";
 import { addEntry, decode, encode } from "./model.js";
+import { makeRecord } from "./dmm_prefs.js";
 import { checksum } from "./protocol.js";
 
 const ACK = 0x06;
@@ -37,7 +38,23 @@ export function emptyImage() {
 		aprs[i * 2 + 1] = L.APRS_CURRENT_CHANNEL >> 8;
 	}
 	img.set(L.APRS_SETTINGS + 0x40, aprs);
+	img.set(L.DMM_PREFS, new Uint8Array(L.DMM_PREFS_BYTES).fill(0xff)); // no DeltaMM record, as on a radio DeltaMM never wrote it on
 	return img;
+}
+
+/// The 128 bytes of a DeltaMM preferences record for the practice radio:
+/// null or "absent" none (all 0xFF), "invalid" one with a wrong checksum,
+/// an object of field values (dmm_prefs.FIELDS keys, as parseRecord gives
+/// them) a valid record holding them, or the bytes themselves.
+export function practiceRecord(dmmPrefs) {
+	if (dmmPrefs == null || dmmPrefs === "absent") return new Uint8Array(L.DMM_PREFS_BYTES).fill(0xff);
+	if (dmmPrefs instanceof Uint8Array) return Uint8Array.from(dmmPrefs);
+	if (dmmPrefs === "invalid") {
+		const r = makeRecord({ frequencyOffset: 1000 });
+		r[L.DMM_PREFS_BYTES - 1] ^= 0xff;
+		return r;
+	}
+	return makeRecord(dmmPrefs);
 }
 
 /// The practice codeplug: invented channels, zones and contacts.
@@ -80,9 +97,15 @@ export function sampleImage() {
 /// A practice radio. memory: CodeplugImage; unheld rows read as 0xFF, like
 /// erased flash.
 export class FakeRadio {
-	constructor({ memory = sampleImage(), model = L.MODEL, version = "V100", delayMs = 0, blockRewrite = "deltamm" } = {}) {
+	/// dmmPrefs: DeltaMM's preferences record put into memory
+	/// (practiceRecord); left out, memory keeps what it holds there.
+	constructor({ memory = sampleImage(), model = L.MODEL, version = "V100", delayMs = 0, blockRewrite = "deltamm", dmmPrefs } = {}) {
 		if (!["deltamm", "factory"].includes(blockRewrite)) throw new Error(`unknown blockRewrite ${blockRewrite}`);
 		this.memory = memory;
+		if (dmmPrefs !== undefined) {
+			memory.create(L.DMM_PREFS, L.DMM_PREFS_BYTES, 0xff);
+			memory.set(L.DMM_PREFS, practiceRecord(dmmPrefs));
+		}
 		this.blockRewrite = blockRewrite;
 		this.sessionWrites = new Set(); // rows written since PROGRAM
 		this.model = model;

@@ -4,7 +4,8 @@
 // The codeplug editor page: reading and writing the radio, image and QDMR
 // files, the tables and undo. codeplug/#sim swaps the serial port for a
 // practice radio in the page (fakeradio.js); codeplug/#sim-factory makes it
-// rewrite whole flash blocks on a write, as the factory firmware does.
+// rewrite whole flash blocks on a write, as the factory firmware does;
+// codeplug/#sim-prefs gives it a DeltaMM settings record.
 
 import { download } from "../bytes.js";
 import { knownPorts, requestPort, SerialLink, serialSupported } from "../serial.js";
@@ -17,13 +18,14 @@ import { Grid } from "./grid.js";
 import { CodeplugImage } from "./image.js";
 import * as L from "./layout.js";
 import {
-	addEntry, changes, CONTACT_TYPES, decode, deleteEntry, encode, maxOf, MODES, POWERS, toneConflict,
+	addEntry, carryDmmPrefs, changes, CONTACT_TYPES, decode, deleteEntry, encode, maxOf, MODES, POWERS, toneConflict,
 } from "./model.js";
+import { FIELDS as DMM_FIELDS, OFFSET_MAX_HZ, OFFSET_STEP_MILLI_HZ, offsetText, roundOffset, valueText } from "./dmm_prefs.js";
 import { describeRows, overlay, readCodeplug, writeCodeplug, writePlan, writeSummary } from "./plan.js";
 import { AbortedError, ProgrammingSession } from "./protocol.js";
 import { exportQdmr, importQdmr } from "./qdmr.js";
 
-const SIM = location.hash === "#sim" || location.hash === "#sim-factory";
+const SIM = ["#sim", "#sim-factory", "#sim-prefs"].includes(location.hash);
 const state = {
 	base: null, // CodeplugImage the model was decoded from
 	origin: null, // "radio": base is what this radio holds; "file": an image file
@@ -34,7 +36,13 @@ const state = {
 	busy: false,
 	abort: null,
 	port: null,
-	fake: SIM ? new FakeRadio({ delayMs: 0, blockRewrite: location.hash === "#sim-factory" ? "factory" : "deltamm" }) : null,
+	fake: SIM
+		? new FakeRadio({
+			delayMs: 0,
+			blockRewrite: location.hash === "#sim-factory" ? "factory" : "deltamm",
+			dmmPrefs: location.hash === "#sim-prefs" ? { frequencyOffset: 1938, menuHelp: 0, dmrMicGain: 18, clockUtc: 1 } : undefined,
+		})
+		: null,
 	selected: {}, // tab part -> selected entry (for member editors)
 };
 
@@ -104,6 +112,7 @@ function changeText(c) {
 		if (bits.length) parts.push(`${name} ${bits.join(", ")}`);
 	}
 	if (c.settings.changed) parts.push("radio settings changed");
+	if (c.dmmPrefs?.changed) parts.push("DeltaMM settings changed");
 	return parts.join("; ");
 }
 
@@ -275,7 +284,9 @@ async function writeRadio() {
 				}),
 			);
 			const merged = overlay(base, encode(state.model, state.base.clone()));
-			image = encode(decode(merged), merged, { force: true });
+			const onRadio = decode(merged);
+			carryDmmPrefs(state.model, onRadio); // the radio keeps its own DeltaMM record; edits go on top
+			image = encode(onRadio, merged, { force: true });
 			rows = writePlan(image, base);
 		}
 	} catch (e) {
@@ -611,7 +622,7 @@ function render() {
 	const panel = $("#panel");
 	const [, , parts] = TABS.find(([id]) => id === state.tab);
 	panel.replaceChildren(
-		...(state.tab === "radio" ? [radioForm()] : []),
+		...(state.tab === "radio" ? [radioForm(), dmmPrefsForm()] : []),
 		...parts.map((p) => partView(p)),
 	);
 }
@@ -830,6 +841,78 @@ function radioForm() {
 			field("Default roaming zone", pick("roamingZone", roam)),
 			h("label", { class: "field check" }, auto, h("span", {}, "Automatic roaming (DeltaMM listens for better repeaters between calls)")),
 		),
+	);
+}
+
+// DeltaMM's preferences record (dmm_prefs.js): the frequency offset is
+// edited, the other fields shown.
+function dmmPrefsForm() {
+	const p = m().dmmPrefs;
+	const stepHz = OFFSET_STEP_MILLI_HZ / 1000;
+	const editable = p.state === "absent" || p.state === "valid" || p.replace;
+	const stateNote = {
+		unread: ["warn", "This codeplug holds no DeltaMM settings (an image file saved before the editor read them). Read the radio to see and change them."],
+		absent: ["info", "The radio holds no DeltaMM settings record yet: DeltaMM uses its defaults. Setting the offset here creates the record with nothing else in it."],
+		valid: ["ok", `The radio holds a DeltaMM settings record (${p.length} field bytes).`],
+		invalid: ["bad", `The radio holds a DeltaMM settings record that DeltaMM does not accept (${p.problem}), so DeltaMM uses its defaults. It is shown, not changed.`],
+	}[p.state];
+	// the offset applied (whole steps), as DeltaMM shows it; the record keeps it to the hertz
+	const shownValue = () => (p.offsetHz == null ? "" : String(roundOffset(p.offsetHz).milliHz / 1000));
+	const offset = h("input", {
+		type: "text", inputmode: "decimal", spellcheck: "false", disabled: !editable, "aria-describedby": "dmm-offset-note",
+		value: shownValue(), placeholder: "the firmware's default",
+	});
+	offset.addEventListener("change", () => {
+		const text = offset.value.trim().replace(/\s*hz$/i, "").replace(",", ".");
+		let hz = null;
+		if (text !== "") {
+			if (!/^[+-]?\d+(\.\d+)?$/.test(text)) {
+				status("The frequency offset is a number of hertz, such as 1937.5 or -250; empty for the firmware's default.", "bad");
+				offset.value = shownValue();
+				return;
+			}
+			const r = roundOffset(Number(text));
+			if (r.clamped) status(`The frequency offset goes up to ${OFFSET_MAX_HZ} Hz either way; set to ${offsetText(r.hz)}.`, "warn");
+			hz = r.hz;
+		}
+		if (hz === p.offsetHz) offset.value = shownValue();
+		else change(() => void (p.offsetHz = hz));
+	});
+	const steps = p.offsetHz == null ? 0 : roundOffset(p.offsetHz).steps;
+	const applied = p.offsetHz == null ? "Applied: the firmware's default." : `Applied: ${offsetText(p.offsetHz)} (${steps} step${Math.abs(steps) === 1 ? "" : "s"}).`;
+	const reset = h("button", { type: "button", class: "small", disabled: !editable || p.offsetHz == null, onclick: () => change(() => void (p.offsetHz = null)) }, "Use the firmware's default");
+	const replace = p.state === "invalid" && !p.replace
+		? h("button", {
+			type: "button",
+			onclick: () => {
+				if (confirm("Replace the DeltaMM settings record DeltaMM does not accept with a new one? Every DeltaMM setting then has its default, apart from a frequency offset you set here.")) {
+					change(() => void (p.replace = true));
+				}
+			},
+		}, "Replace with a new record")
+		: null;
+	const shown = DMM_FIELDS.filter((f) => f.key !== "frequencyOffset");
+	return h("section", { class: "part", "data-part": "dmmPrefs" },
+		h("h2", {}, "DeltaMM settings"),
+		h("p", { class: "muted" },
+			"Kept in the codeplug for DeltaMM only; the factory firmware ignores them. The frequency offset shifts every receive and transmit frequency, to correct a radio whose frequency reference has drifted."),
+		h("p", { class: `note ${p.replace ? "warn" : stateNote[0]}` },
+			p.replace ? "The record DeltaMM does not accept is replaced by a new one when written." : stateNote[1], replace ? " " : null, replace),
+		h("div", { class: "form-grid" },
+			h("label", { class: "field" },
+				h("span", {}, "Frequency offset (Hz)"),
+				offset,
+				h("small", { class: "muted", id: "dmm-offset-note" },
+					`${applied} Steps of ${stepHz} Hz, ${-OFFSET_MAX_HZ} to +${OFFSET_MAX_HZ} Hz; empty for the firmware's default.`),
+			),
+			h("div", { class: "field" }, reset),
+		),
+		p.state === "valid"
+			? [
+				h("dl", { class: "dmm-values" }, ...shown.flatMap((f) => [h("dt", {}, f.label), h("dd", {}, valueText(f.key, p.values[f.key]))])),
+				h("p", { class: "muted" }, "These are set on the radio itself; the editor keeps them as they are."),
+			]
+			: null,
 	);
 }
 
