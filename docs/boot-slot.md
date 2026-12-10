@@ -40,8 +40,6 @@ the program's SHA-256 before using them.
 
 | Factory file | SHA-256 of the `.CDD` | Offset |
 | --- | --- | --- |
-| D878UVII V3.06 | `0973126fc33fda1d734dbc064852648710de52f44c2bc7df07bc9fd4272cfef8` | 0xDBAD2 |
-| D878UVII V3.08N | `97d1d8428f3865f7db2612ee144a65a9d42db562c563363e5d69423d1e37b536` | 0xDBB42 |
 | D878UVII V4.00 | `8f840cfcfc1bb9acab65429ced211481eeb80079725ec46cf225afce071afeeb` | 0xD9CC6 |
 
 SHA-256 of the 2048-byte program itself:
