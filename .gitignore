@@ -3,4 +3,5 @@ node_modules/
 *.CDI
 *.spi
 *.rdt
+*.bin
 /local/

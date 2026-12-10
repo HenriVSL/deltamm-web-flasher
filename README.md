@@ -10,7 +10,14 @@ A static site for the AnyTone AT-D878UVII running
   (power on holding PTT and PF3), over Web Serial. With DeltaMM's loader
   installed (once, through update mode), later updates go over USB with no
   keys: upload, try the new image, keep it or go back (`static/js/flasher/loader.js`).
-- **Combiner**: published DeltaMM images ship with the SCT3258 baseband
+- **Firmware from GitHub Releases**: the site hosts no firmware. The
+  flasher lists the releases of the DeltaMM repositories in
+  `data/sources.json` through GitHub's API (`static/js/flasher/github.js`,
+  cached in the tab for 10 minutes), links to the files on GitHub, and
+  installs a file the visitor downloaded and picked only if its SHA-256
+  matches a listed asset. Unlisted builds go under the advanced options
+  (My own build), unverified.
+- **Combiner**: release images ship with the SCT3258 baseband
   boot program left out (`docs/boot-slot.md`). The page cuts it out of the
   visitor's own AnyTone firmware file and fills the slot in the browser,
   so this site never distributes AnyTone code.
@@ -44,24 +51,29 @@ port from a terminal (Linux), for hardware tests.
 
 ## Publishing a firmware image
 
-Build DeltaMM **without** `DMM_STOCK_FIRMWARE` (the slot stays empty), then:
+Images are attached to a GitHub release of a firmware repository listed in
+`data/sources.json` (add a repository there to offer its releases; set
+`"prereleases": true` to offer its pre-releases as well). Build DeltaMM
+**without** `DMM_STOCK_FIRMWARE` (the slot stays empty) and name the files:
+
+- `DeltaMM_<version>.bin`: the plain image (`deltamm.bin`), for update mode;
+- with DeltaMM's loader, from a `DMM_LOADER` build, all three:
+  `DeltaMM_<version>_slot.bin` (`deltamm_loader_slot.bin`),
+  `DeltaMM_<version>_stub.bin` (`dmm_stub.bin`) and
+  `DeltaMM_<version>_loader.bin` (`dmm_loader.bin`).
+
+Check them before attaching them:
 
 ```sh
-node tools/import_firmware.mjs <path/to/DeltaMM_x.y.z.bin> --version x.y.z
+node tools/check_image.mjs DeltaMM_x.y.z.bin DeltaMM_x.y.z_slot.bin DeltaMM_x.y.z_stub.bin DeltaMM_x.y.z_loader.bin
 ```
 
-It refuses an image whose slot is missing or filled, copies it to
-`firmware/d878uv2/` and adds it to `data/releases.json`.
+It refuses an image whose slot is missing, doubled or filled, a loader set
+that is incomplete or carries the slot marker in the stub or the loader,
+and a file whose name says another kind; it prints the SHA-256s
+(`sha256sum` format, for a `SHA256SUMS` asset). GitHub records each asset's
+SHA-256, and the page matches picked files against it. The page uses the
+slot image for updates over USB and composes stub + slot image + loader for
+the first install, byte for byte as `dmm-radio prepare --loader`.
 
-To offer DeltaMM's loader with the release, add the three files of a
-`DMM_LOADER` build (also without `DMM_STOCK_FIRMWARE`):
-
-```sh
-node tools/import_firmware.mjs <DeltaMM_x.y.z.bin> --version x.y.z \
-    --slot <build>/deltamm_loader_slot.bin --stub <build>/dmm_stub.bin --loader <build>/dmm_loader.bin
-```
-
-The page uses the slot image for updates over USB and composes stub + slot
-image + loader for the first install, byte for byte as
-`dmm-radio prepare --loader`. `node tools/import_firmware.mjs --check`
-checks every listed file.
+No `.bin` may be committed here (CI checks it); see `docs/boot-slot.md`.

@@ -13,12 +13,12 @@ import { crc32 } from "../static/js/bytes.js";
 import { makeSimImage, makeSimSlotImage } from "../static/js/flasher/sim.js";
 import { setupPage } from "./flasher_page.mjs";
 
-const { all, idle, text, pick, click, until, advanced } = setupPage("#sim=loader");
+const { all, idle, text, pick, click, until, advanced, choose, fetched } = setupPage("#sim=loader");
 
 test("practice mode: update over USB with DeltaMM's loader", async () => {
 	await import("../static/js/flasher/app.js");
 	await idle();
-	const S = globalThis.flasherPractice;
+	const S = globalThis.flasherState;
 	const radio = S.sim.radio;
 	radio.restartMs = 30;
 	assert.equal(radio.firmware, "loader");
@@ -34,8 +34,13 @@ test("practice mode: update over USB with DeltaMM's loader", async () => {
 	assert.equal(S.running.kind, "loader-app", S.error);
 	assert.match(text(), /DeltaMM 0\.0\.0-practice with its loader/);
 	assert.equal(S.choice, "usb");
-	await click(/Get this release/);
-	assert.equal(S.base.mode, "usb", S.error);
+	// The release's plain image is the wrong file for an update over USB.
+	const sim = (name) => new File([S.sim.files[name]], name);
+	await choose([sim("DeltaMM_0.0.1-practice.bin")]);
+	assert.match(S.error, /plain image .*not the image for the loader's slot\. Update DeltaMM needs DeltaMM_0\.0\.1-practice_slot\.bin/);
+	await choose([sim("DeltaMM_0.0.1-practice_slot.bin")]);
+	assert.equal(S.base?.mode, "usb", S.error);
+	assert.match(text(), /DeltaMM 0\.0\.1-practice from practice\/firmware \(pre-release\), SHA-256 verified/);
 	assert.equal(S.plan, null, "waits for the AnyTone file");
 	await click(/simulated AnyTone/);
 	assert.equal(S.plan.kind, "usb", S.error);
@@ -82,7 +87,7 @@ test("practice mode: update over USB with DeltaMM's loader", async () => {
 	await click(/Start over/);
 	assert.equal(S.step, "choose");
 	pick("choice", "usb");
-	await click(/Get this release/);
+	await click(/Use the practice file$/);
 	assert.equal(S.plan?.kind, "usb", S.error);
 	await click(/^Continue$/);
 	await click(/^Connect$/);
@@ -149,8 +154,18 @@ test("practice mode: update over USB with DeltaMM's loader", async () => {
 
 	// The first install with the loader, through update mode.
 	pick("choice", "loader-release");
-	await click(/Get this release/);
+	// The three files, in two picks; a file that matches nothing is refused with the hint for own builds.
+	await choose([new File([new Uint8Array(4096)], "dmm_stub.bin")]);
+	assert.match(S.error, /does not match any DeltaMM file.*My own build with the loader/);
+	await choose([sim("DeltaMM_0.0.1-practice_stub.bin"), sim("DeltaMM_0.0.1-practice_slot.bin")]);
+	assert.equal(S.plan, null, S.error);
+	assert.match(text(), /Still needed: DeltaMM_0\.0\.1-practice_loader\.bin/);
+	assert.match(text(), /the loader's stub ✓ chosen/);
+	await choose([sim("DeltaMM_0.0.1-practice.bin")]);
+	assert.match(S.error, /plain image .*not one of the loader's three files/);
+	await choose([sim("DeltaMM_0.0.1-practice_loader.bin")]);
 	assert.equal(S.plan?.kind, "loader-install", S.error);
+	assert.equal(S.base.verified, "DeltaMM 0.0.1-practice from practice/firmware (pre-release), SHA-256 verified (all three files)");
 	assert.equal(S.plan.image.length, 987136);
 	await click(/^Continue$/);
 	assert.equal(S.step, "connect");
@@ -163,4 +178,5 @@ test("practice mode: update over USB with DeltaMM's loader", async () => {
 	assert.equal(radio.firmware, "loader");
 	assert.equal(radio.loader.record.a.state, 1, "adopted");
 	assert.equal(radio.runningVersion, "0.0.1-practice");
+	assert.deepEqual(fetched, [], "the practice mode does not use the network");
 });

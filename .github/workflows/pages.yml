@@ -28,13 +28,12 @@ jobs:
         run: find static tools -name '*.js' -o -name '*.mjs' | xargs -n1 node --check
       - name: Tests
         run: npm test
-      - name: No factory firmware files in the tree
+      - name: No firmware files in the tree
         run: |
           if git ls-files | grep -iE '\.(cdd|cdi|spi|rdt)$'; then echo "factory files must not be committed"; exit 1; fi
-          for f in firmware/d878uv2/*.bin; do
-            [ -e "$f" ] || continue
-            node tools/import_firmware.mjs --check "$f"
-          done
+          # DeltaMM images come from GitHub Releases of the firmware repositories
+          # (data/sources.json); the tests write their synthetic images to a temporary folder.
+          if git ls-files | grep -iE '\.bin$'; then echo "firmware images (.bin) must not be committed: attach them to a firmware release"; exit 1; fi
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -48,7 +47,7 @@ jobs:
       - name: Collect the site
         run: |
           mkdir _site
-          cp -r index.html flash codeplug static data firmware docs LICENSE NOTICE _site/
+          cp -r index.html flash codeplug static data docs LICENSE NOTICE _site/
           touch _site/.nojekyll
       - uses: actions/upload-pages-artifact@v4
         with:

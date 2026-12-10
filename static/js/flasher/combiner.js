@@ -6,7 +6,7 @@
 // empty boot slot of a DeltaMM image (docs/boot-slot.md). Also the image checks
 // the flasher runs before it sends anything (a port of DeltaMM's
 // tools/dmm_radio/update_files.cpp). Pure functions over Uint8Array, no DOM;
-// runs in browsers and in Node (tests, tools/import_firmware.mjs).
+// runs in browsers and in Node (tests, tools/check_image.mjs).
 
 import { ascii, crc32, findAll, le32, putLe32, sha256, hexAddress } from "../bytes.js";
 import { openZip, looksLikeZip } from "./zip.js";

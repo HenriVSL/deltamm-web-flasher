@@ -1,0 +1,6 @@
+{
+  "$comment": "GitHub repositories whose releases the flasher offers (static/js/flasher/github.js). repo: owner/name. prereleases: true to list its pre-releases too (labelled pre-release on the page); default false. Assets named DeltaMM_<version>.bin, DeltaMM_<version>_slot.bin, _stub.bin and _loader.bin are recognised; check them with tools/check_image.mjs before publishing.",
+  "sources": [
+    { "repo": "HenriVSL/firmware", "prereleases": true }
+  ]
+}

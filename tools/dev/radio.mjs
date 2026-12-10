@@ -13,12 +13,12 @@
 //   radio.mjs prefs                         DeltaMM's settings record, decoded
 //   radio.mjs set-offset <Hz|default>       set DeltaMM's frequency offset through the editor's
 //                                           read, encode and write, then read it back
-//   radio.mjs flash --release <version> --factory <AnyTone .zip|.CDD>
+//   radio.mjs flash --release <DeltaMM_<v>.bin> --factory <AnyTone .zip|.CDD>
 //   radio.mjs flash --factory-only <AnyTone .zip|.CDD>
 //   radio.mjs flash --bin <image.bin> [--factory <file>]
-//   radio.mjs flash --release <version> --with-loader --factory <file>   first install with DeltaMM's loader
+//   radio.mjs flash --release <DeltaMM_<v>.bin> --with-loader --factory <file>   first install with DeltaMM's loader
 // With DeltaMM's loader installed (no keys; loader.js):
-//   radio.mjs update <slot image|--release <version>> [--factory <AnyTone .zip|.CDD>] [--keep] [--no-boot]
+//   radio.mjs update <slot image|--release <DeltaMM_<v>.bin>> [--factory <AnyTone .zip|.CDD>] [--keep] [--no-boot]
 //                                           fill the boot slot, restart into the loader, upload,
 //                                           commit as a trial (default: only confirm keeps it)
 //                                           or --keep (it confirms itself after 60 s), wait for it
@@ -31,6 +31,11 @@
 // app and "DeltaMM-loader" for the loader, so leave --port out across restarts),
 // --wait <s> (flash: wait for a radio in update mode; update/rollback: for the
 // new image, default 240).
+// --release names a file downloaded from a GitHub release (any of the
+// release's DeltaMM files); the others it needs (_slot.bin, _stub.bin,
+// _loader.bin) are taken from the same folder, and each must match a file of
+// the releases listed from GitHub (data/sources.json, github.js) by SHA-256.
+// --bin and a plain slot image path are not verified.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -44,6 +49,7 @@ import {
 	DeltaMmClient, LoaderClient, probeDmm, describeAppLoader, describeLoaderInfo, trialBlocksUpload, APP_SERIAL, LOADER_SERIAL, RESTART_BOOT, RESTART_ROLLBACK,
 } from "../../static/js/flasher/loader.js";
 import { checkSlotImage, makeLoaderInstallImage, readImageInfo, checkStubImage, checkLoaderImage } from "../../static/js/flasher/loader_images.js";
+import { fileName, loadReleases, matchSha256, parseAssetName, parseSources } from "../../static/js/flasher/github.js";
 import { ProgrammingSession } from "../../static/js/codeplug/protocol.js";
 import { readCodeplug, writePlan, writeCodeplug } from "../../static/js/codeplug/plan.js";
 import { CodeplugImage } from "../../static/js/codeplug/image.js";
@@ -134,19 +140,27 @@ async function openFile(p) {
 	return fs.openAsBlob(p);
 }
 
-function release(version) {
-	const list = JSON.parse(fs.readFileSync(path.join(ROOT, "data/releases.json"), "utf8"));
-	if (![1, 2].includes(list.format)) throw new Error("unknown release list format");
-	const r = list.releases.find((x) => x.version === version);
-	if (!r) throw new Error(`no release ${version}`);
-	return r;
-}
+let releaseList = null;
 
-/// A file the release list names ({ file, size, sha256 }), checked.
-async function listedFile(entry) {
-	const bytes = new Uint8Array(fs.readFileSync(path.join(ROOT, entry.file)));
-	if (bytes.length !== entry.size || (await sha256(bytes)) !== entry.sha256) throw new Error(`${entry.file}: size/SHA-256 differ from the release list`);
-	return bytes;
+/// The DeltaMM file of @p kind ("plain", "slot", "stub", "loader") next to
+/// the downloaded release file @p spec, verified against GitHub's list.
+async function releaseFile(spec, kind) {
+	const named = parseAssetName(path.basename(spec));
+	if (!named) throw new Error(`--release wants a file downloaded from a GitHub release, named DeltaMM_<version>[_slot|_stub|_loader].bin, not ${spec}`);
+	const file = path.join(path.dirname(spec), fileName(named.version, kind));
+	if (!fs.existsSync(file)) throw new Error(`no ${file}: download it from the release`);
+	const bytes = new Uint8Array(fs.readFileSync(file));
+	if (!releaseList) {
+		const sources = parseSources(JSON.parse(fs.readFileSync(path.join(ROOT, "data/sources.json"), "utf8")));
+		releaseList = await loadReleases(sources, { storage: null });
+	}
+	const hit = matchSha256(releaseList.releases, await sha256(bytes)).find((h) => h.kind === kind);
+	if (!hit) {
+		const why = releaseList.errors.map((e) => `${e.repo}: ${e.message}`).join("; ");
+		throw new Error(`${file} does not match a ${kind} file of the releases on GitHub${why ? ` (${why})` : ""}; --bin takes an unverified image`);
+	}
+	log(`${path.basename(file)}: ${hit.release.repo} ${hit.release.tag}, SHA-256 verified`);
+	return { bytes, version: hit.release.version };
 }
 
 async function flash() {
@@ -154,16 +168,15 @@ async function flash() {
 	let label;
 	let loaderParts = null;
 	if (opt("--release") && flag("--with-loader")) {
-		const r = release(opt("--release"));
-		if (!r.loader) throw new Error(`release ${r.version} has no loader files`);
-		loaderParts = { stub: await listedFile(r.loader.stub), loader: await listedFile(r.loader.loader) };
-		image = await listedFile(r.loader.slot);
-		label = `DeltaMM ${r.version} with the loader`;
+		const slot = await releaseFile(opt("--release"), "slot");
+		loaderParts = { stub: (await releaseFile(opt("--release"), "stub")).bytes, loader: (await releaseFile(opt("--release"), "loader")).bytes };
+		image = slot.bytes;
+		label = `DeltaMM ${slot.version} with the loader`;
 		for (const problem of [checkSlotImage(image), checkStubImage(loaderParts.stub), checkLoaderImage(loaderParts.loader)]) if (problem) throw new Error(problem);
 	} else if (opt("--release")) {
-		const r = release(opt("--release"));
-		image = await listedFile(r);
-		label = `DeltaMM ${r.version}`;
+		const plain = await releaseFile(opt("--release"), "plain");
+		image = plain.bytes;
+		label = `DeltaMM ${plain.version}`;
 	} else if (opt("--bin")) {
 		image = new Uint8Array(fs.readFileSync(opt("--bin")));
 		label = path.basename(opt("--bin"));
@@ -283,15 +296,14 @@ async function update() {
 	let image;
 	let label;
 	if (opt("--release")) {
-		const r = release(opt("--release"));
-		if (!r.loader) throw new Error(`release ${r.version} has no slot image`);
-		image = await listedFile(r.loader.slot);
-		label = `DeltaMM ${r.version}`;
+		const slot = await releaseFile(opt("--release"), "slot");
+		image = slot.bytes;
+		label = `DeltaMM ${slot.version}`;
 	} else if (args[1] && !args[1].startsWith("--")) {
 		image = new Uint8Array(fs.readFileSync(args[1]));
 		label = path.basename(args[1]);
 	} else {
-		throw new Error("usage: radio.mjs update <slot image|--release <version>> [--factory <file>] [--keep] [--no-boot]");
+		throw new Error("usage: radio.mjs update <slot image|--release <DeltaMM_<v>_slot.bin>> [--factory <file>] [--keep] [--no-boot]");
 	}
 	const problem = checkSlotImage(image);
 	if (problem) throw new Error(problem);

@@ -5,10 +5,12 @@
 //   1. browser check   2. backup over the programming protocol (radio on normally):
 //      a calibration backup (seconds) or a complete one with the codeplug (minutes)
 //   3. choose (after an optional check of what the radio runs now): a DeltaMM
-//      release (slot filled from the visitor's AnyTone file, or without it for
-//      testing only), the same with DeltaMM's loader (first install), the
-//      visitor's own build (with or without the loader), the factory firmware,
-//      or an update over USB through DeltaMM's loader
+//      release from GitHub (github.js: the visitor downloads the file(s) from
+//      the release and picks them; the SHA-256 must match a listed asset; slot
+//      filled from the visitor's AnyTone file, or without it for testing
+//      only), the same with DeltaMM's loader (first install), the visitor's
+//      own build (with or without the loader, unverified, under the advanced
+//      options), the factory firmware, or an update over USB through DeltaMM's loader
 //   update mode:
 //   4. update mode (PTT + PF3 at power-on), connect, identify as D878UV2
 //   5. write with progress and abort   6. what to check afterwards
@@ -20,7 +22,9 @@
 // flash/#sim runs everything against a simulated radio (sim.js); #sim=nak,
 // #sim=silent and #sim=model try the error paths; #sim=loader starts with
 // DeltaMM and its loader on the radio, #sim=cut pulls the cable during the
-// upload, #sim=crash offers an update that fails at every start.
+// upload, #sim=crash offers an update that fails at every start, #sim=offline
+// cannot reach GitHub. The practice mode never uses the network: its release
+// list is built in, with synthetic images.
 
 import { download, sha256, hexAddress, sleep } from "../bytes.js";
 import { serialSupported, requestPort, knownPorts, SerialLink } from "../serial.js";
@@ -40,6 +44,7 @@ import {
 	DeltaMmClient, LoaderClient, describeAppLoader, describeLoaderInfo, fallbackName, pause, probeDmm, trialBlocksUpload,
 	EXPECTED_MODEL as LOADER_MODEL, RESTART_BOOT, RESTART_ROLLBACK,
 } from "./loader.js";
+import { KIND_TEXT, MODE_KINDS, loadReleases, matchSha256, parseReleases, parseSources, suits } from "./github.js";
 import { SimRadio, makeSimImage, makeSimFactory, makeSimFactoryZip, makeSimLoaderImage, makeSimSlotImage, makeSimStub } from "./sim.js";
 import { looksLikeZip, writeZip } from "./zip.js";
 import { h, size, progressView } from "./dom.js";
@@ -80,6 +85,7 @@ const NOT_IN_UPDATE_MODE =
 	"switch it on while holding PTT and PF3 (the display stays dark, the red LED blinks), and connect again.";
 
 // Page state. plan = what will be written: { kind, label, image, sha256, boot, fileStem, version }.
+// base.verified: "DeltaMM <version> from <repo>, SHA-256 verified" for a file matched against GitHub's list.
 // kind: "release" | "own" | "factory" (update mode, a plain image), "loader-install" (update mode,
 // stub + app + loader), "usb" (an app for the loader's slot, uploaded through the loader).
 // boot: "filled" | "none" (empty slot, testing only) | "included" | "no-slot" | "factory".
@@ -88,8 +94,11 @@ const S = {
 	busy: false,
 	error: null,
 	sim: null,
-	releases: [],
-	releasesError: null,
+	releases: [], // DeltaMM releases from GitHub (github.js), newest first
+	releasesError: null, // why (some of) the list could not be loaded
+	releasesNotes: [], // e.g. an older list kept in this tab used because GitHub could not be reached
+	releasesLoading: true,
+	picked: null, // the first install with the loader: files picked so far, { key, parts: { slot, stub, loader } }
 	backup: null, // { backup, fileName, file, loaded }
 	backupKind: "complete", // "quick" (calibration, seconds) | "complete" (everything and the codeplug, minutes)
 	backupResult: null, // the last backup read, verified or not
@@ -119,6 +128,7 @@ const S = {
 	waiting: null, // { want: "app" | "loader", controller } while the page looks for the radio by itself
 };
 
+globalThis.flasherState = S; // for the tests, and for poking at the page from the browser console
 const root = document.getElementById("flasher");
 const logBox = document.getElementById("log");
 
@@ -403,6 +413,7 @@ function simBanner() {
 		h("a", { href: "#sim=loader" }, "radio with the loader"), ", ",
 		h("a", { href: "#sim=cut" }, "cable pulled during the upload"), ", ",
 		h("a", { href: "#sim=crash" }, "an update that crashes"),
+		" · ", h("a", { href: "#sim=offline" }, "GitHub unreachable"),
 	);
 }
 
@@ -628,43 +639,51 @@ async function doLoadBackup(file) {
 // ---------------------------------------------------------------- 3. choose
 
 function renderChoose() {
-	const releases = availableReleases();
-	const withLoader = releases.filter((r) => r.loader);
+	const plain = releasesFor("plain");
+	const withLoader = releasesFor("loader-install");
+	const forUsb = releasesFor("usb");
 	const choice = (value, title, text, disabled = false) =>
 		h("label", { class: "choice" },
 			h("input", { type: "radio", name: "choice", value, checked: S.choice === value, disabled: disabled || S.busy, onchange: () => choose(value) }),
 			h("strong", {}, title), h("span", { class: "small muted" }, text));
 	// Install DeltaMM: with the loader when a release has it, else plain.
 	const installChoice = withLoader.length ? "loader-release" : "release";
+	const newest = withLoader[0] ?? plain[0];
 	return [
 		runningCard(),
+		releasesNotice(),
 		h("div", { class: "choices" },
 			choice("usb", "Update DeltaMM",
-				"The radio already runs DeltaMM (installed with this page): the new version goes in over USB while the radio is on. No keys to hold; you try it, then keep it or go back. About a minute."),
+				"The radio already runs DeltaMM (installed with this page): the new version goes in over USB while the radio is on. No keys to hold; you try it, then keep it or go back. About a minute." +
+					(forUsb.length ? "" : ` ${releasesMissing("an image for the loader's slot")}`),
+				!forUsb.length && !S.advanced),
 			choice(installChoice, "Install DeltaMM",
-				releases.length
-					? `From the factory firmware or an older DeltaMM: through update mode (power on holding PTT + PF3), once. Later updates are "Update DeltaMM". Newest: DeltaMM ${(withLoader[0] ?? releases[0]).version}.`
-					: S.releasesError ?? "No release is published on this site yet.",
-				!releases.length),
+				newest
+					? `From the factory firmware or an older DeltaMM: through update mode (power on holding PTT + PF3), once. Later updates are "Update DeltaMM". Newest: DeltaMM ${newest.version} from ${newest.repo}${newest.prerelease ? " (pre-release)" : ""}.`
+					: releasesMissing("a DeltaMM image"),
+				!newest),
 			choice("factory", "Install stock firmware", "Back to AnyTone's own firmware, from their release .zip or its .CDD file, through update mode."),
 		),
 		h("label", { class: "small advanced-toggle" },
 			h("input", { type: "checkbox", id: "advanced-options", checked: S.advanced, disabled: S.busy, onchange: (e) => {
 				S.advanced = e.target.checked;
 				try { localStorage.setItem("flasher.advanced", S.advanced ? "1" : "0"); } catch {}
-				if (!S.advanced && ["release", "own", "own-loader"].includes(S.choice) && S.choice !== installChoice) choose(null);
+				if (!S.advanced && S.choice === "usb" && S.usbSource === "own") {
+					S.usbSource = "release";
+					choose("usb");
+				} else if (!S.advanced && ["release", "own", "own-loader"].includes(S.choice) && S.choice !== installChoice) choose(null);
 				else render();
 			} }),
 			" Show advanced options (your own builds, an install without the loader, an install without AnyTone's boot program)"),
 		S.advanced
 			? h("div", { class: "choices advanced" },
-				installChoice !== "release" ? choice("release", "DeltaMM without the loader", releases.length ? `Through update mode. Every later update needs update mode too. Releases: ${releases.map((r) => r.version).join(", ")}.` : "No release is published on this site yet.", !releases.length) : null,
-				choice("own", "My own build", "A DeltaMM image (.bin) you built yourself, through update mode."),
-				choice("own-loader", "My own build with the loader", "The three files of a DMM_LOADER build (dmm_stub.bin, deltamm_loader_slot.bin, dmm_loader.bin), through update mode."))
+				installChoice !== "release" ? choice("release", "DeltaMM without the loader", plain.length ? `Through update mode, from a GitHub release's plain image. Every later update needs update mode too. Releases: ${plain.map((r) => r.version).join(", ")}.` : releasesMissing("a plain image"), !plain.length) : null,
+				choice("own", "My own build", "A DeltaMM image (.bin) you built yourself, or one not listed on GitHub, through update mode. Not verified against a release: you vouch for it."),
+				choice("own-loader", "My own build with the loader", "The three files of a DMM_LOADER build (dmm_stub.bin, deltamm_loader_slot.bin, dmm_loader.bin), through update mode. Not verified against a release."))
 			: null,
-		S.choice === "release" ? chooseRelease(releases, "plain") : null,
+		S.choice === "release" ? chooseRelease(plain, "plain") : null,
 		S.choice === "loader-release" ? chooseRelease(withLoader, "loader-install") : null,
-		S.choice === "usb" ? chooseUsb(withLoader) : null,
+		S.choice === "usb" ? chooseUsb(forUsb) : null,
 		S.choice === "own" ? chooseOwn() : null,
 		S.choice === "own-loader" ? chooseOwnLoader() : null,
 		S.choice === "factory" ? chooseFactory() : null,
@@ -672,6 +691,89 @@ function renderChoose() {
 		work(),
 		S.plan ? planReport() : null,
 	];
+}
+
+/// Why no release offers @p what: still loading, GitHub not reachable, or none has the file.
+function releasesMissing(what) {
+	if (S.releasesLoading) return "Looking for DeltaMM releases on GitHub…";
+	if (!S.releases.length && S.releasesError) return "The release list on GitHub could not be loaded (see above).";
+	return `No DeltaMM release listed from GitHub has ${what}.`;
+}
+
+/// The state of GitHub's release list, when it is not simply there.
+function releasesNotice() {
+	if (S.releasesLoading) return h("p", { class: "small muted" }, "Looking for DeltaMM releases on GitHub…");
+	const notes = S.releasesNotes.length ? h("p", { class: "small muted" }, S.releasesNotes.join(" ")) : null;
+	if (!S.releasesError) return notes;
+	const none = !S.releases.length;
+	return h("div", { class: `note ${none ? "warn" : "info"}` },
+		h("p", {}, h("strong", {}, none ? "The DeltaMM releases on GitHub could not be listed. " : "Some DeltaMM releases on GitHub could not be listed. "), `${S.releasesError}.`),
+		none ? h("p", {}, "This page installs DeltaMM releases only when it can check the files against GitHub's list. Without it, only your own builds can be installed: tick Show advanced options below and choose My own build (it is not verified).") : null,
+		notes,
+		h("div", { class: "actions" }, button("Ask GitHub again", () => act(() => loadReleaseList({ force: true })))),
+	);
+}
+
+const releaseKey = (r) => `${r.repo}@${r.tag}#${r.version}`;
+const releasesFor = (mode) => availableReleases().filter((r) => suits(r, mode));
+const releaseDate = (r) => (r.date ? r.date.slice(0, 10) : "");
+
+/// A link that downloads @p kind of release @p r from GitHub (a new tab); in
+/// practice mode a button that offers the synthetic file.
+function downloadLink(r, kind) {
+	const file = r.files[kind];
+	if (S.sim) return h("button", { class: "small", onclick: () => download(file.name, S.sim.files[file.name]) }, `Download ${file.name}`);
+	return h("a", { href: file.url, target: "_blank", rel: "noopener noreferrer", download: file.name }, file.name);
+}
+
+/// A GitHub release for @p mode ("plain", "loader-install" or "usb"): version,
+/// notes, links to the file(s) on GitHub, and the picker that checks them.
+function chooseRelease(releases, mode) {
+	if (!releases.length) return h("p", { class: "note warn" }, releasesMissing(mode === "plain" ? "a plain image" : mode === "usb" ? "an image for the loader's slot" : "the loader's files"));
+	if (S.releaseIndex >= releases.length) S.releaseIndex = 0;
+	const r = releases[S.releaseIndex];
+	const kinds = MODE_KINDS[mode];
+	const held = S.picked?.key === releaseKey(r) ? S.picked.parts : {};
+	const select = h("select", { disabled: S.busy, onchange: () => { S.releaseIndex = Number(select.value); S.base = null; S.plan = null; S.picked = null; render(); } },
+		releases.map((x, i) => h("option", { value: String(i), selected: i === S.releaseIndex }, `DeltaMM ${x.version} (${[x.repo, releaseDate(x), x.prerelease ? "pre-release" : ""].filter(Boolean).join(", ")})`)));
+	const what = mode === "plain" ? "boot slot empty" : mode === "usb" ? "the image for the loader's slot, boot slot empty" : "the image for the loader's slot (boot slot empty), the stub and the loader";
+	return h("div", { class: "card release" },
+		h("h3", {}, `DeltaMM ${r.version} `, r.prerelease ? h("span", { class: "badge" }, "pre-release") : null),
+		releases.length > 1 ? h("div", { class: "actions" }, h("label", {}, "Version: ", select)) : null,
+		h("p", { class: "small muted" }, `From ${r.repo}, release ${r.name || r.tag}${releaseDate(r) ? `, ${releaseDate(r)}` : ""}`,
+			S.sim ? "" : [" · ", h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, "release page on GitHub")]),
+		r.notes ? h("details", { class: "release-notes" }, h("summary", {}, "Release notes"), h("div", { class: "notes-text small" }, r.notes)) : null,
+		h("ol", { class: "get-files" },
+			h("li", {}, kinds.length > 1 ? "Download these three files from the release:" : "Download this file from the release:",
+				h("ul", {}, kinds.map((k) => h("li", {}, downloadLink(r, k), ` (${size(r.files[k].size)}), the ${KIND_TEXT[k]}`, held[k] ? h("strong", {}, " ✓ chosen") : "")))),
+			h("li", {}, filePicker(kinds.length > 1 ? "Then choose the downloaded files here (all three at once, or one after another):" : "Then choose the downloaded file here:",
+				".bin,.BIN", (files) => loadPicked(files, mode), { multiple: kinds.length > 1 })),
+		),
+		S.sim ? h("div", { class: "actions" }, button(kinds.length > 1 ? "Use the practice files" : "Use the practice file", () => act(() => loadPicked(kinds.map((k) => simFile(r.files[k].name)), mode)))) : null,
+		kinds.length > 1 && Object.keys(held).length && !S.base
+			? h("p", { class: "note info" }, `Still needed: ${kinds.filter((k) => !held[k]).map((k) => r.files[k].name).join(", ")}.`)
+			: null,
+		h("p", { class: "small muted" }, "GitHub does not let other sites download release files, so your browser saves the file and you choose it here. The page installs it only if its SHA-256 matches a file of a release listed from GitHub."),
+		S.base?.verified ? h("p", { class: "note ok" }, `✓ ${S.base.verified}: ${size(S.base.image.length)}, ${what}.`) : null,
+	);
+}
+
+function chooseUsb(releases) {
+	const source = (value, title, disabled = false) =>
+		h("label", {}, h("input", { type: "radio", name: "usb-source", value, checked: S.usbSource === value, disabled: disabled || S.busy, onchange: () => { S.usbSource = value; S.base = null; S.plan = null; render(); } }), " ", title);
+	if (!S.advanced) S.usbSource = "release";
+	else if (!releases.length && S.usbSource === "release") S.usbSource = "own";
+	return h("div", {},
+		h("p", { class: "small" }, "Needs DeltaMM with its loader on the radio (installed once through update mode). The next steps check that before anything is sent."),
+		S.advanced ? h("div", { class: "actions" }, source("release", "A release from GitHub", !releases.length), source("own", "My own build (deltamm_loader_slot.bin, not verified)")) : null,
+		S.usbSource === "release" ? chooseRelease(releases, "usb") : null,
+		S.usbSource === "own"
+			? h("div", {},
+				filePicker("Your DeltaMM image for the loader's slot (deltamm_loader_slot.bin from a DMM_LOADER build):", ".bin,.BIN", (file) => loadOwnSlot(file)),
+				S.base ? h("p", { class: "note ok" }, `✓ ${S.base.label}: ${size(S.base.image.length)}, an image for the loader's slot, ${S.base.slot.message}.`) : null,
+				S.base?.slot.state === "missing" ? h("p", { class: "note warn" }, "This image has no boot slot; it is installed as it is. Whether receive audio and DMR work depends on how it was built.") : null)
+			: null,
+	);
 }
 
 /// "What does the radio run now?": DeltaMM's information request, then the programming protocol.
@@ -719,16 +821,19 @@ async function doCheckRadio() {
 		}
 		log(`The radio runs: ${S.running.text}`);
 		if (!S.choice) {
-			const pick = { "loader-app": "usb", "loader-mode": "usb", dmm: "loader-release", factory: "loader-release" }[S.running.kind];
-			if (pick && (pick !== "loader-release" || availableReleases().some((x) => x.loader))) choose(pick);
+			// Install DeltaMM: with the loader when a release has it, else the plain image.
+			const install = releasesFor("loader-install").length ? "loader-release" : releasesFor("plain").length ? "release" : null;
+			const pick = { "loader-app": "usb", "loader-mode": "usb", dmm: install, factory: install }[S.running.kind];
+			if (pick) choose(pick);
 		}
 	} finally {
 		await link.close();
 	}
 }
 
+/// The DeltaMM releases listed from GitHub (in practice mode, the built-in synthetic ones).
 function availableReleases() {
-	return S.sim ? [S.sim.release, ...S.releases] : S.releases;
+	return S.releases;
 }
 
 function choose(value) {
@@ -738,40 +843,8 @@ function choose(value) {
 	S.noBoot = false;
 	S.error = null;
 	S.releaseIndex = 0;
+	S.picked = null;
 	render();
-}
-
-/// A release picker; @p mode: "plain" (update mode), "loader-install" (update mode, with the loader) or "usb".
-function chooseRelease(releases, mode) {
-	if (!releases.length) return null;
-	const select = h("select", { disabled: S.busy, onchange: () => (S.releaseIndex = Number(select.value)) },
-		releases.map((r, i) => h("option", { value: String(i), selected: i === S.releaseIndex }, `DeltaMM ${r.version} (${r.date})`)));
-	const r = releases[S.releaseIndex] ?? releases[0];
-	const what = mode === "plain" ? "boot slot empty" : mode === "usb" ? "the image for the loader's slot, boot slot empty" : "the image for the loader's slot (boot slot empty), the stub and the loader";
-	return h("div", {},
-		h("div", { class: "actions" }, select, button("Get this release", () => act(() => loadRelease(releases[Number(select.value)], mode)), S.base ? "" : "primary")),
-		r?.notes ? h("p", { class: "small" }, r.notes) : null,
-		r?.commit ? h("p", { class: "small" }, "Source: ", h("a", { href: r.commit }, r.commit)) : null,
-		S.base ? h("p", { class: "note ok" }, `✓ ${S.base.label}: ${size(S.base.image.length)}, sizes and SHA-256 match the release list; ${what}.`) : null,
-	);
-}
-
-function chooseUsb(releases) {
-	const source = (value, title, disabled = false) =>
-		h("label", {}, h("input", { type: "radio", name: "usb-source", value, checked: S.usbSource === value, disabled: disabled || S.busy, onchange: () => { S.usbSource = value; S.base = null; S.plan = null; render(); } }), " ", title);
-	if (!S.advanced) S.usbSource = "release";
-	else if (!releases.length && S.usbSource === "release") S.usbSource = "own";
-	return h("div", {},
-		h("p", { class: "small" }, "Needs DeltaMM with its loader on the radio (installed once through update mode). The next steps check that before anything is sent."),
-		S.advanced ? h("div", { class: "actions" }, source("release", "A published release", !releases.length), source("own", "My own build (deltamm_loader_slot.bin)")) : null,
-		S.usbSource === "release" ? chooseRelease(releases, "usb") : null,
-		S.usbSource === "own"
-			? h("div", {},
-				filePicker("Your DeltaMM image for the loader's slot (deltamm_loader_slot.bin from a DMM_LOADER build):", ".bin,.BIN", (file) => loadOwnSlot(file)),
-				S.base ? h("p", { class: "note ok" }, `✓ ${S.base.label}: ${size(S.base.image.length)}, an image for the loader's slot, ${S.base.slot.message}.`) : null,
-				S.base?.slot.state === "missing" ? h("p", { class: "note warn" }, "This image has no boot slot; it is installed as it is. Whether receive audio and DMR work depends on how it was built.") : null)
-			: null,
-	);
 }
 
 function chooseOwn() {
@@ -889,53 +962,92 @@ function downloadUpdateFiles(plan, stock) {
 	]), "application/zip");
 }
 
-/// Downloads a file a release lists ({ file, size, sha256 }) and checks it.
-async function fetchListed(entry, what) {
-	let bytes;
-	if (entry.sim) {
-		bytes = S.sim.files[entry.sim];
-	} else {
-		if (!/^firmware\/d878uv2\/[A-Za-z0-9._+-]+\.bin$/.test(entry.file ?? "")) throw new Error(`the release list names an unexpected file "${entry.file}"`);
-		log(`Downloading ${entry.file}`);
-		const response = await fetch(new URL(`../${entry.file}`, location.href), { cache: "no-cache" });
-		if (!response.ok) throw new Error(`Could not download ${entry.file} (HTTP ${response.status}).`);
-		bytes = new Uint8Array(await response.arrayBuffer());
-	}
-	if (bytes.length !== entry.size) throw new Error(`The downloaded ${what} is ${bytes.length} bytes, the release list says ${entry.size}. Reload the page and try again.`);
-	if ((await sha256(bytes)) !== entry.sha256) throw new Error(`The downloaded ${what}'s SHA-256 does not match the release list. Reload the page and try again.`);
-	return bytes;
+/// What to do with a file that matches no listed asset.
+function unverifiedText(name, mode) {
+	const repos = [...new Set(availableReleases().map((r) => r.repo))].join(", ") || "none";
+	const own = mode === "usb" ? "Update DeltaMM, then My own build" : mode === "loader-install" ? "My own build with the loader" : "My own build";
+	return `${name} does not match any DeltaMM file of the releases listed from GitHub (${repos}), so this page cannot verify it and does not install it from here. ` +
+		`Choose the file exactly as downloaded from the release. For a build of your own, or one you trust from elsewhere: tick Show advanced options and choose ${own} (not verified).`;
 }
 
-async function loadRelease(release, mode) {
+/// A verified file of another kind than @p mode needs.
+function wrongKindText(name, hit, mode) {
+	const v = hit.release.version;
+	const is = `${name} (SHA-256 verified${name === hit.file.name ? "" : `: ${hit.file.name}`}) is DeltaMM ${v}'s ${KIND_TEXT[hit.kind]}`;
+	if (mode === "usb") {
+		return `${is}, not the image for the loader's slot. Update DeltaMM needs ${hit.release.files.slot?.name ?? `DeltaMM_${v}_slot.bin`}.` +
+			(hit.kind === "plain" ? " A plain image goes in through update mode: choose Install DeltaMM (or, under advanced options, DeltaMM without the loader)." : "");
+	}
+	if (mode === "plain") return `${is}, not the plain image. DeltaMM without the loader needs ${hit.release.files.plain?.name ?? `DeltaMM_${v}.bin`}; for the loader's files choose Install DeltaMM.`;
+	return `${is}, not one of the loader's three files. Install DeltaMM with the loader needs DeltaMM_${v}_slot.bin, DeltaMM_${v}_stub.bin and DeltaMM_${v}_loader.bin` +
+		(hit.kind === "plain" ? "; the plain image is for DeltaMM without the loader (under advanced options)." : ".");
+}
+
+/// The visitor picked file(s) downloaded from a GitHub release for @p mode
+/// ("plain", "usb", "loader-install"): each must match a listed asset by
+/// SHA-256, and be of a kind that mode needs; then the usual image checks. The
+/// loader's three files may come in one pick or several.
+async function loadPicked(files, mode) {
+	files = [files].flat();
 	S.base = null;
 	S.plan = null;
-	const v = release.version;
-	if (mode === "plain") {
-		const image = await fetchListed(release.sim ? { ...release, sim: "plain" } : release, "image");
-		const slot = findSlot(image);
-		if (slot.state !== "empty") throw new Error(`The published image cannot be used: ${slot.message}.`);
-		const problem = checkImage(image);
-		if (problem) throw new Error(`The published image fails the image check: ${problem}.`);
-		S.base = { image, slot, mode, label: `DeltaMM ${v}`, fileStem: `DeltaMM_${v}` };
-		log(`${S.base.label}: ${image.length} bytes, SHA-256 verified, boot slot empty at offset 0x${slot.offset.toString(16)}`);
-	} else {
-		if (!release.loader) throw new Error(`DeltaMM ${v} has no loader files on this site.`);
-		const image = await fetchListed(release.loader.slot, "slot image");
-		const problem = checkSlotImage(image);
-		if (problem) throw new Error(`The published slot image cannot be used: ${problem}.`);
-		const slot = findSlot(image);
-		if (slot.state !== "empty") throw new Error(`The published slot image cannot be used: ${slot.message}.`);
-		if (mode === "usb") {
-			S.base = { image, slot, mode, label: `DeltaMM ${v}`, fileStem: `DeltaMM_${v}_slot` };
-		} else {
-			const stub = await fetchListed(release.loader.stub, "stub");
-			const loader = await fetchListed(release.loader.loader, "loader");
-			const bad = checkStubImage(stub) ?? checkLoaderImage(loader);
-			if (bad) throw new Error(`The published loader files cannot be used: ${bad}.`);
-			S.base = { image, slot, mode, stub, loader, label: `DeltaMM ${v} with the loader`, fileStem: `DeltaMM_${v}_loader` };
-		}
-		log(`${S.base.label}: slot image ${image.length} bytes${S.base.stub ? `, stub ${S.base.stub.length}, loader ${S.base.loader.length}` : ""}, SHA-256 verified, boot slot empty`);
+	const kinds = MODE_KINDS[mode];
+	const found = [];
+	for (const file of files) {
+		if (file.size > IMAGE_MAX_BYTES) throw new Error(`${file.name} is ${size(file.size)}, larger than any DeltaMM image. Choose the file downloaded from the release.`);
+		const bytes = new Uint8Array(await file.arrayBuffer());
+		const hits = matchSha256(availableReleases(), await sha256(bytes));
+		if (!hits.length) throw new Error(unverifiedText(file.name, mode));
+		const hit = hits.find((x) => kinds.includes(x.kind)) ?? hits[0];
+		if (!kinds.includes(hit.kind)) throw new Error(wrongKindText(file.name, hit, mode));
+		log(`${file.name}: SHA-256 matches ${hit.file.name} of ${hit.release.repo} ${hit.release.tag}`);
+		found.push({ ...hit, name: file.name, bytes });
 	}
+	const release = found[0].release;
+	const key = releaseKey(release);
+	if (found.some((f) => releaseKey(f.release) !== key)) {
+		throw new Error(`The files come from different releases (${[...new Set(found.map((f) => `DeltaMM ${f.release.version}`))].join(", ")}). Choose the files of one release.`);
+	}
+	// Show the release the file belongs to.
+	const index = releasesFor(mode).indexOf(release);
+	if (index >= 0) S.releaseIndex = index;
+	const v = release.version;
+	const verified = `DeltaMM ${v} from ${release.repo}${release.prerelease ? " (pre-release)" : ""}, SHA-256 verified`;
+	const slotProblemText = (slot) => `The release's ${slot.state === "filled" ? "image already holds a boot program" : "image's boot slot is not usable"}: ${slot.message}. This page installs release images only with the boot slot empty.`;
+	if (mode !== "loader-install") {
+		const { bytes: image, name } = found[found.length - 1];
+		const slot = findSlot(image);
+		if (mode === "plain") {
+			const kind = imageKind(image);
+			if (["slot", "stub", "loader", "install"].includes(kind)) throw new Error(`${name} is DeltaMM's ${kind} image, not a plain image.`);
+			const problem = checkImage(image);
+			if (problem) throw new Error(`${name} fails the image check: ${problem}.`);
+		} else {
+			const problem = checkSlotImage(image);
+			if (problem) throw new Error(`${name}: ${problem}.`);
+		}
+		if (slot.state !== "empty") throw new Error(slotProblemText(slot));
+		S.base = { image, slot, mode, verified, label: `DeltaMM ${v}`, fileStem: mode === "usb" ? `DeltaMM_${v}_slot` : `DeltaMM_${v}`, version: v };
+		log(`${verified}: ${image.length} bytes, boot slot empty at offset 0x${slot.offset.toString(16)}`);
+		await buildPlan();
+		return;
+	}
+	if (S.picked && S.picked.key !== key && Object.keys(S.picked.parts).length) log(`Files picked earlier from another release are set aside: now DeltaMM ${v}`);
+	const parts = S.picked?.key === key ? { ...S.picked.parts } : {};
+	for (const f of found) parts[f.kind] = f;
+	S.picked = { key, parts };
+	const missing = kinds.filter((k) => !parts[k]);
+	if (missing.length) {
+		log(`DeltaMM ${v} with the loader: have ${kinds.filter((k) => parts[k]).join(", ")}; still needed ${missing.join(", ")}`);
+		return;
+	}
+	const image = parts.slot.bytes;
+	const bad = checkSlotImage(image) ?? checkStubImage(parts.stub.bytes) ?? checkLoaderImage(parts.loader.bytes);
+	if (bad) throw new Error(`The release's loader files cannot be used: ${bad}.`);
+	const slot = findSlot(image);
+	if (slot.state !== "empty") throw new Error(slotProblemText(slot));
+	S.base = { image, slot, mode, verified: `${verified} (all three files)`, stub: parts.stub.bytes, loader: parts.loader.bytes, label: `DeltaMM ${v} with the loader`, fileStem: `DeltaMM_${v}_loader`, version: v };
+	log(`${S.base.verified}: slot image ${image.length} bytes, stub ${parts.stub.bytes.length}, loader ${parts.loader.bytes.length}, boot slot empty`);
 	await buildPlan();
 }
 
@@ -1110,6 +1222,11 @@ async function buildPlan() {
 	log(`Plan: ${plan.label}, ${plan.image.length} bytes, SHA-256 ${plan.sha256}`);
 }
 
+/// A synthetic release asset as a picked file.
+function simFile(name) {
+	return new File([S.sim.files[name]], name);
+}
+
 function simFactoryFile() {
 	return new File([makeSimFactoryZip(S.sim.factory)], "D878UVII SIMULATED release.zip");
 }
@@ -1277,7 +1394,7 @@ function renderApp() {
 		h("div", { class: "actions" },
 			info && S.link && l.present && !(l.trial && l.previousKept) ? button("Restart into the loader", () => act(doRestartIntoLoader), "primary") : null,
 			button(info && S.link ? "Connect again" : "Connect", () => act(doAppConnect), info && S.link ? "" : "primary"),
-			l && !l.present ? button("Choose the install with the loader", () => { closeLink(); S.appInfo = null; choose(availableReleases().some((r) => r.loader) ? "loader-release" : "own-loader"); go("choose"); }) : null,
+			l && !l.present ? button("Choose the install with the loader", () => { closeLink(); S.appInfo = null; choose(releasesFor("loader-install").length ? "loader-release" : "own-loader"); go("choose"); }) : null,
 			button("Back", () => { closeLink(); go("choose"); }),
 		),
 	];
@@ -1583,29 +1700,79 @@ function startOver() {
 
 // ---------------------------------------------------------------- start
 
-async function loadReleases() {
+/// Lists the DeltaMM releases of the repositories in data/sources.json from
+/// GitHub (cached in this tab for 10 minutes); in practice mode the built-in
+/// synthetic list, without any network.
+async function loadReleaseList({ force = false } = {}) {
+	S.releasesLoading = true;
+	S.releasesNotes = [];
+	if (!S.busy) render();
 	try {
-		const response = await fetch(new URL("../data/releases.json", location.href), { cache: "no-cache" });
-		if (!response.ok) throw new Error(`HTTP ${response.status}`);
-		const list = await response.json();
-		if (![1, 2].includes(list.format) || !Array.isArray(list.releases)) throw new Error("unknown format");
-		S.releases = list.releases.map((r) => (r.loader?.slot && r.loader?.stub && r.loader?.loader ? r : { ...r, loader: undefined }));
+		let sources;
+		let options;
+		if (S.sim) {
+			sources = S.sim.sources;
+			options = { fetch: S.sim.fetch, storage: null };
+		} else {
+			const response = await fetch(new URL("../data/sources.json", location.href), { cache: "no-cache" });
+			if (!response.ok) throw new Error(`data/sources.json: HTTP ${response.status}`);
+			sources = parseSources(await response.json());
+			let storage = null;
+			try {
+				storage = globalThis.sessionStorage ?? null;
+			} catch {
+				// Storage not allowed: ask GitHub every time.
+			}
+			options = { fetch: (...args) => fetch(...args), storage };
+		}
+		const result = await loadReleases(sources, { ...options, force });
+		S.releases = result.releases;
+		S.releasesError = result.errors.length ? result.errors.map((e) => `${e.repo}: ${e.message}`).join("; ") : null;
+		S.releasesNotes = result.notes.map((n) => `${n.repo}: ${n.message}.`);
+		log(`Releases from GitHub: ${S.releases.length ? S.releases.map((r) => `${r.version} (${r.repo}${r.prerelease ? ", pre-release" : ""})`).join(", ") : "none"}`);
+		if (S.releasesError) log(`Release list: ${S.releasesError}`);
 	} catch (e) {
-		S.releasesError = `The release list could not be loaded (${e.message}).`;
-		log(S.releasesError);
+		S.releases = [];
+		S.releasesError = `the list of sources could not be loaded (${e.message})`;
+		log(`Release list: ${S.releasesError}`);
+	} finally {
+		S.releasesLoading = false;
 	}
+	if (S.releaseIndex >= availableReleases().length) S.releaseIndex = 0;
+}
+
+/// A GitHub release as the API lists it, for the practice mode's built-in list.
+async function simApiRelease(repo, { tag, name, body, prerelease, date, files }) {
+	return {
+		tag_name: tag, name, body, prerelease, draft: false, published_at: date,
+		html_url: `https://github.com/${repo}/releases/tag/${tag}`,
+		assets: await Promise.all(Object.entries(files).map(async ([file, bytes]) => ({
+			name: file, size: bytes.length, digest: `sha256:${await sha256(bytes)}`, browser_download_url: `https://github.com/${repo}/releases/download/${tag}/${file}`,
+		}))),
+	};
 }
 
 async function startSim(fault) {
-	const releaseImage = makeSimImage();
 	const crash = fault === "crash";
 	const version = crash ? "0.0.1-practice-crash" : "0.0.1-practice";
-	const files = {
-		plain: releaseImage,
-		slot: makeSimSlotImage({ version }),
-		stub: makeSimStub({ version }),
-		loader: makeSimLoaderImage({ version }),
+	const older = "0.0.0-practice-old";
+	const newest = {
+		[`DeltaMM_${version}.bin`]: makeSimImage(),
+		[`DeltaMM_${version}_slot.bin`]: makeSimSlotImage({ version }),
+		[`DeltaMM_${version}_stub.bin`]: makeSimStub({ version }),
+		[`DeltaMM_${version}_loader.bin`]: makeSimLoaderImage({ version }),
+		"SHA256SUMS": new TextEncoder().encode("(practice)\n"),
 	};
+	const old = { [`DeltaMM_${older}.bin`]: makeSimImage({ seed: 5 }) };
+	const repo = "practice/firmware";
+	const api = [
+		await simApiRelease(repo, {
+			tag: `v${version}`, name: `DeltaMM ${version} (practice)`, prerelease: true, date: "2026-01-02T10:00:00Z", files: newest,
+			body: "## Practice release\n\nSynthetic images for the **practice mode**: they would not run on a radio." + (crash ? " The image for the loader crashes at every start." : "") +
+				"\n\n- `DeltaMM_" + version + ".bin`: plain image\n- `_slot.bin`, `_stub.bin`, `_loader.bin`: with DeltaMM's loader",
+		}),
+		await simApiRelease(repo, { tag: `v${older}`, name: `DeltaMM ${older} (practice)`, prerelease: false, date: "2025-12-01T10:00:00Z", files: old, body: "An older practice release, a plain image only." }),
+	];
 	const factory = await makeSimFactory();
 	const withLoader = ["loader", "cut", "crash"].includes(fault);
 	const options = { yieldEvery: 16, restartMs: 1200, confirmAfterMs: 20000 };
@@ -1619,18 +1786,20 @@ async function startSim(fault) {
 		log(`(practice radio) ${text}`);
 		if (!S.busy) setTimeout(render);
 	};
-	const listed = async (key) => ({ sim: key, file: `practice/${key}.bin`, size: files[key].length, sha256: await sha256(files[key]) });
 	S.sim = {
 		radio,
 		factory,
-		files,
+		files: { ...newest, ...old }, // the synthetic release assets by name
 		permitted: new Set(), // the kinds of port the "browser" was allowed to use
-		release: {
-			version, date: "2026-01-01", sim: true, size: releaseImage.length, sha256: await sha256(releaseImage),
-			notes: "Synthetic images for the practice mode: they would not run on a radio." + (crash ? " The image for the loader crashes at every start." : ""),
-			loader: { slot: await listed("slot"), stub: await listed("stub"), loader: await listed("loader") },
+		sources: [{ repo, prereleases: true }],
+		// GitHub's API, played without the network: the built-in list, or (#sim=offline) unreachable.
+		fetch: async (url) => {
+			if (fault === "offline") throw new TypeError("Failed to fetch (practice: offline)");
+			if (!String(url).startsWith(`https://api.github.com/repos/${repo}/releases`)) throw new Error(`practice mode: no network (${url})`);
+			return new Response(JSON.stringify(api), { status: 200, headers: { "content-type": "application/json" } });
 		},
 	};
+	parseReleases(api, repo); // the built-in list parses (fails loudly otherwise)
 	log(`Practice mode${fault ? ` (${fault})` : ""}: simulated radio, switched on normally${withLoader ? ", running DeltaMM 0.0.0-practice with its loader" : ""}`);
 	globalThis.flasherPractice = S; // for poking at the practice mode from the browser console
 }
@@ -1651,5 +1820,5 @@ function simMatchHash() {
 const simMatch = simMatchHash();
 if (simMatch) await startSim(simMatch[1] ?? "");
 render();
-await loadReleases();
+await loadReleaseList();
 if (!S.busy) render();

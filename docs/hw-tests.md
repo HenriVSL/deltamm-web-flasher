@@ -20,9 +20,13 @@ as the way back.
 
 ## 2. Flasher: combine and install
 
-- [ ] Release 0.26.0-slot-1 + the AnyTone V4.00 **zip**: the page reports
-      the boot program found and verified. Download the combined `.bin`:
-      SHA-256 `00f917cbc7a5e7dc10a26c627232fe9a52af0d530c8641b5ea1e86ed5aee4973`.
+- [ ] The release list from GitHub appears (newest release, its notes);
+      Download from GitHub opens the file in a new tab; picking it shows
+      "DeltaMM <version> from <repo>, SHA-256 verified". A changed copy of
+      the file is refused with the hint to My own build.
+- [ ] That release + the AnyTone V4.00 **zip**: the page reports the boot
+      program found and verified. Download the combined `.bin`; its SHA-256
+      matches `dmm-radio prepare` on the same two files.
 - [ ] Same with the `.CDD` alone instead of the zip.
 - [ ] Update mode (PTT + PF3 at power-on): the page identifies `D878UV2`
       and the boot loader version.
@@ -59,7 +63,7 @@ not yet against a radio, and the Chrome port selection not at all.
 - [ ] Go back after Keep it; Go back again swaps once more.
 - [ ] Unplug the cable during the upload; plug it in, Select the radio in
       loader mode again, upload: the page reports the chunks already there.
-- [ ] `radio.mjs update --release <v> --factory <zip>` and `confirm`,
+- [ ] `radio.mjs update --release <DeltaMM_v_slot.bin> --factory <zip>` and `confirm`,
       `rollback`, `loader-info` on the radio.
 
 ## 3. Codeplug editor

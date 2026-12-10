@@ -8,10 +8,14 @@ Website (HTML, CSS, JavaScript, data/, tools/)
   lyra XE1POC, MIT License. Adapted files keep their SPDX headers and
   copyright lines.
 
-Firmware images (firmware/d878uv2/)
-  DeltaMM (https://github.com/deltamm-org/firmware), MIT License,
-  Copyright (c) 2026 Tommi Tauriainen and contributors. Built from source
-  with the baseband boot slot empty (docs/boot-slot.md).
+Firmware images
+  This site ships no firmware images. The flasher lists the GitHub Releases
+  of the DeltaMM repositories named in data/sources.json (such as
+  https://github.com/HenriVSL/firmware); the visitor downloads the image
+  from GitHub and the page checks its SHA-256 against the release's asset.
+  DeltaMM (https://github.com/deltamm-org/firmware) is MIT licensed,
+  Copyright (c) 2026 Tommi Tauriainen and contributors; release images are
+  built with the baseband boot slot empty (docs/boot-slot.md).
 
 Not included
   No AnyTone firmware, CPS or boot program bytes are part of this

@@ -50,14 +50,45 @@ bytes, hashed as lowercase hex text:
 
 ## Published images
 
-`data/releases.json` lists each image under `firmware/d878uv2/` with its
-size and SHA-256, taken with the slot empty. The page checks both before
-it fills the slot, and checks the filled image (stack pointer in RAM,
-reset handler inside the image, size below the radio data at
-0x080F5800) before flashing it to 0x08004000.
+The site hosts no images. They are assets of GitHub Releases in the
+firmware repositories listed in `data/sources.json` (with `"prereleases":
+true` a repository's pre-releases are offered too, labelled so). The
+flasher recognises these asset names and ignores every other asset:
 
-A release's images for DeltaMM's loader (`loader` in `data/releases.json`)
-work the same way: the app for the loader's slot carries the empty slot and
+| Asset | What it is | From a build |
+| --- | --- | --- |
+| `DeltaMM_<version>.bin` | plain image for update mode | `deltamm.bin` |
+| `DeltaMM_<version>_slot.bin` | the app for DeltaMM's loader slot (update over USB) | `deltamm_loader_slot.bin` (DMM_LOADER) |
+| `DeltaMM_<version>_stub.bin` | the loader's stub | `dmm_stub.bin` (DMM_LOADER) |
+| `DeltaMM_<version>_loader.bin` | the loader | `dmm_loader.bin` (DMM_LOADER) |
+
+`<version>` uses letters, digits, `.`, `+` and `-`. The loader's files
+count only as a set of three in one release; a release may carry the plain
+image, the set, or both. All are built **without** `DMM_STOCK_FIRMWARE`,
+so the slot is empty. Before attaching them, run
+
+```sh
+node tools/check_image.mjs DeltaMM_<version>.bin DeltaMM_<version>_slot.bin DeltaMM_<version>_stub.bin DeltaMM_<version>_loader.bin
+```
+
+It checks each file as what its info block says it is: the slot present
+exactly once and empty in the plain image and the slot image, the image
+check, the kind matching the name, no slot marker in the stub or the
+loader, and the first-install image composed from the set. It prints the
+SHA-256s in `sha256sum` format, for a `SHA256SUMS` asset.
+
+GitHub's API gives each asset's SHA-256 (`digest`), and the page lists
+them, but it cannot download the files (GitHub serves them without CORS).
+The visitor downloads the file from the release and picks it; the page
+installs it only if its SHA-256 matches a listed asset of the kind needed,
+then checks the slot (present once, empty) before it fills it, and the
+filled image (stack pointer in RAM, reset handler inside the image, size
+below the radio data at 0x080F5800) before flashing it to 0x08004000. An
+asset uploaded without a digest cannot be verified and is not offered.
+Builds that are not in a listed release go under the advanced options (My
+own build), unverified.
+
+A release's images for DeltaMM's loader work the same way: the app for the loader's slot carries the empty slot and
 is filled in the browser, both for an update over USB and before the page
 composes the first-install image (stub, app, loader). The stub and the
 loader never carry the slot. No CRC over the app is stored in it, so
