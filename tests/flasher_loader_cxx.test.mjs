@@ -15,7 +15,7 @@ import { sleep } from "../static/js/bytes.js";
 import { DeltaMmClient, LoaderClient, SLOT, probeDmm } from "../static/js/flasher/loader.js";
 import { makeSimSlotImage } from "../static/js/flasher/sim.js";
 
-const SIM = process.env.LOADER_SIM ?? "/home/hene/Documents/AnytoneSoftware/wt/integration/build/host/tools/loader_sim/loader_sim";
+const SIM = process.env.LOADER_SIM ?? "";
 const usable = existsSync(SIM) && process.platform === "linux";
 
 test("upload, power cut, resume, trial, confirm and roll back against loader_sim", { skip: !usable && "no loader_sim built" }, async (t) => {

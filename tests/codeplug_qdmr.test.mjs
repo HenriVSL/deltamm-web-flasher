@@ -139,7 +139,7 @@ test("import refuses what the radio cannot hold", () => {
 });
 
 // A real codeplug, if one is on this computer: only its shape is checked.
-const REAL = "/home/hene/Documents/AnytoneSoftware/codeplugs/plug-20261029-4000.yaml";
+const REAL = process.env.DMM_REAL_CODEPLUG ?? "";
 test("a real QDMR codeplug imports, encodes and exports again", { skip: !fs.existsSync(REAL) && "no local codeplug" }, () => {
 	const img = sampleImage();
 	const m = decode(img);

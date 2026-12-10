@@ -15,8 +15,8 @@ import {
 } from "../static/js/flasher/combiner.js";
 import { makeSimFactory, makeSimFactoryZip, makeSimImage, pseudoRandom } from "../static/js/flasher/sim.js";
 
-const STOCK_CDD = process.env.DMM_STOCK_CDD ?? "/home/hene/Documents/AnytoneSoftware/stock-v4.00/fw/D878UVII_V4.00_20250725.CDD";
-const STOCK_ZIP = process.env.DMM_STOCK_ZIP ?? "/home/hene/Documents/AnytoneSoftware/D878UVII PLUS V4.00 official release 250815.zip";
+const STOCK_CDD = process.env.DMM_STOCK_CDD ?? "";
+const STOCK_ZIP = process.env.DMM_STOCK_ZIP ?? "";
 
 function vectors(stack, reset, size = 64) {
 	const b = new Uint8Array(size);
@@ -173,7 +173,7 @@ test("real AnyTone V4.00 release zip (skipped when absent)", { skip: !existsSync
 });
 
 // The real empty-slot DeltaMM 0.26.0 build, filled from the V4.00 .CDD, must give the firmware build's own result.
-const DMM_IMAGE = process.env.DMM_EMPTY_IMAGE ?? "/home/hene/Documents/AnytoneSoftware/wt/web-boot-slot/build/fw-empty/boards/anytone_d878uv2/deltamm.bin";
+const DMM_IMAGE = process.env.DMM_EMPTY_IMAGE ?? "";
 const DMM_IMAGE_SHA256 = "a5f142ff0b3ad1a581abcba87f973d21d877f1d8e0311038e76478ef42c8422f";
 const DMM_FILLED_SHA256 = "00f917cbc7a5e7dc10a26c627232fe9a52af0d530c8641b5ea1e86ed5aee4973";
 

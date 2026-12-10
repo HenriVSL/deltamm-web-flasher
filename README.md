@@ -31,6 +31,16 @@ npm run serve        # http://localhost:8080
 npm test             # node --test, no dependencies
 ```
 
+Six tests use files that cannot be in the repository and skip unless
+these point at them: `DMM_STOCK_ZIP` (AnyTone's V4.00 release zip),
+`DMM_STOCK_CDD` (its .CDD), `DMM_EMPTY_IMAGE` (a DeltaMM `deltamm.bin`
+built with the slot empty), `DMM_LOADER_BUILD` (a DMM_LOADER build's
+`boards/anytone_d878uv2` folder), `LOADER_SIM` (DeltaMM's `loader_sim`)
+and `DMM_REAL_CODEPLUG` (a QDMR YAML codeplug; only its shape is checked).
+
+`tools/dev/radio.mjs` runs the pages' modules against a radio on a serial
+port from a terminal (Linux), for hardware tests.
+
 ## Publishing a firmware image
 
 Build DeltaMM **without** `DMM_STOCK_FIRMWARE` (the slot stays empty), then:

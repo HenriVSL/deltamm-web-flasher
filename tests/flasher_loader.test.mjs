@@ -349,7 +349,7 @@ test("written in update mode, the first-install image starts DeltaMM with its lo
 	assert.equal(radio.loader.record.a.crc, crc32(app), "the loader adopted the app");
 });
 
-const VECTOR_DIR = "/home/hene/Documents/AnytoneSoftware/wt/integration/build/fw-d878uv2-loader/boards/anytone_d878uv2/";
+const VECTOR_DIR = process.env.DMM_LOADER_BUILD ? process.env.DMM_LOADER_BUILD.replace(/\/?$/, "/") : "/nonexistent/";
 const VECTOR_SHA256 = "6c302c1a72852c37e247640caf65bfff86a307855c2185a8a34fefb3d741d027";
 test("composition is byte-identical to dmm-radio prepare --loader (local build, skipped when absent)", { skip: !existsSync(VECTOR_DIR + "dmm_loader.bin") && "no local loader build" }, async (t) => {
 	const read = (name) => new Uint8Array(readFileSync(VECTOR_DIR + name));
