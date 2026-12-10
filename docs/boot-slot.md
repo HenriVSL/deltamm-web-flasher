@@ -79,14 +79,15 @@ SHA-256s in `sha256sum` format, for a `SHA256SUMS` asset.
 
 GitHub's API gives each asset's SHA-256 (`digest`), and the page lists
 them, but it cannot download the files (GitHub serves them without CORS).
-The visitor downloads the file from the release and picks it; the page
-installs it only if its SHA-256 matches a listed asset of the kind needed,
-then checks the slot (present once, empty) before it fills it, and the
-filled image (stack pointer in RAM, reset handler inside the image, size
-below the radio data at 0x080F5800) before flashing it to 0x08004000. An
-asset uploaded without a digest cannot be verified and is not offered.
-Builds that are not in a listed release go under the advanced options (My
-own build), unverified.
+The visitor downloads the file from the release and picks it. The page
+accepts any DeltaMM image whose boot slot is present once and empty, so
+the boot program can be filled in from AnyTone's file; a file whose
+SHA-256 equals a listed asset is named as that release, others as "not one
+of the listed releases". It then fills the slot and checks the filled image
+(stack pointer in RAM, reset handler inside the image, size below the radio
+data at 0x080F5800) before flashing it to 0x08004000. An image with the slot
+filled or missing is installed as it is only with Show advanced options
+ticked; a repeated or damaged slot is always refused.
 
 A release's images for DeltaMM's loader work the same way: the app for the loader's slot carries the empty slot and
 is filled in the browser, both for an update over USB and before the page

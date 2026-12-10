@@ -66,9 +66,9 @@ test("releases from GitHub: rate limit, then verified picks", async () => {
 	// The limit: said so, Install DeltaMM is not offered, own builds are.
 	assert.match(text(), /The DeltaMM releases on GitHub could not be listed/);
 	assert.match(text(), /limit of 60 requests an hour/);
-	assert.match(text(), /tick Show advanced options below and choose My own build/);
+	assert.match(text(), /You can still install a DeltaMM image you already have/);
 	const install = all().find((e) => e.tagName === "INPUT" && e.attrs.name === "choice" && ["loader-release", "release"].includes(e.value));
-	assert.ok(install?.disabled, "Install DeltaMM is disabled without the list");
+	assert.ok(install && !install.disabled, "Install DeltaMM still takes a file the visitor has");
 	advanced();
 	assert.ok(all().some((e) => e.tagName === "INPUT" && e.value === "own" && !e.disabled));
 	assert.equal(globalThis.sessionStorage.getItem(`deltamm-flasher.releases:${REPO}`), null, "a failure is not kept");
@@ -91,12 +91,14 @@ test("releases from GitHub: rate limit, then verified picks", async () => {
 	assert.deepEqual(links.map((a) => a.textContent), [`DeltaMM_${V}_slot.bin`, `DeltaMM_${V}_stub.bin`, `DeltaMM_${V}_loader.bin`]);
 	assert.ok(links.every((a) => a.attrs.target === "_blank" && /noopener/.test(a.attrs.rel)));
 
-	// A file that matches nothing.
+	// A slot image that matches no release is taken as a DeltaMM file all the
+	// same (its boot slot decides); the other two files are still needed.
 	await choose([new File([makeSimSlotImage({ version: V, seed: 43 })], `DeltaMM_${V}_slot.bin`)]);
-	assert.match(S.error, /does not match any DeltaMM file of the releases listed from GitHub \(HenriVSL\/firmware\)/);
+	assert.equal(S.error, null);
+	assert.equal(S.base, null, "waits for the stub and the loader");
 	// All three at once.
 	await choose(Object.entries(files).filter(([n]) => /_(slot|stub|loader)\.bin$/.test(n)).map(([n, b]) => new File([b], n)));
-	assert.equal(S.base?.verified, `DeltaMM ${V} from HenriVSL/firmware (pre-release), SHA-256 verified (all three files)`, S.error);
+	assert.equal(S.base?.verified, `DeltaMM ${V} from HenriVSL/firmware (pre-release), matches the release (all three files)`, S.error);
 	assert.match(text(), /Add the baseband boot program/);
 	assert.equal(S.plan, null, "waits for the AnyTone file");
 	assert.equal(fetched.filter((u) => u.includes("api.github.com")).length, 2);

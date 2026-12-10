@@ -24,8 +24,9 @@ test("practice mode: GitHub unreachable", async () => {
 	assert.match(S.releasesError, /practice\/firmware: GitHub could not be reached/);
 	assert.match(text(), /The DeltaMM releases on GitHub could not be listed/);
 	const choice = (value) => all().find((e) => e.tagName === "INPUT" && e.attrs.name === "choice" && e.value === value);
-	assert.ok(choice("release").disabled, "Install DeltaMM needs the list");
-	assert.ok(choice("usb").disabled, "Update DeltaMM from a release needs the list");
+	assert.ok(!choice("release").disabled, "Install DeltaMM works with a file the visitor has");
+	assert.ok(!choice("usb").disabled, "Update DeltaMM works with a file the visitor has");
+	assert.match(text(), /You can still install a DeltaMM image you already have/);
 	assert.ok(!choice("factory").disabled);
 	await click(/Ask GitHub again/);
 	assert.match(text(), /could not be listed/);

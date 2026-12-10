@@ -40,7 +40,7 @@ test("practice mode: update over USB with DeltaMM's loader", async () => {
 	assert.match(S.error, /plain image .*not the image for the loader's slot\. Update DeltaMM needs DeltaMM_0\.0\.1-practice_slot\.bin/);
 	await choose([sim("DeltaMM_0.0.1-practice_slot.bin")]);
 	assert.equal(S.base?.mode, "usb", S.error);
-	assert.match(text(), /DeltaMM 0\.0\.1-practice from practice\/firmware \(pre-release\), SHA-256 verified/);
+	assert.match(text(), /DeltaMM 0\.0\.1-practice from practice\/firmware \(pre-release\), matches the release/);
 	assert.equal(S.plan, null, "waits for the AnyTone file");
 	await click(/simulated AnyTone/);
 	assert.equal(S.plan.kind, "usb", S.error);
@@ -154,9 +154,9 @@ test("practice mode: update over USB with DeltaMM's loader", async () => {
 
 	// The first install with the loader, through update mode.
 	pick("choice", "loader-release");
-	// The three files, in two picks; a file that matches nothing is refused with the hint for own builds.
+	// The three files, in two picks; a file that is not a DeltaMM image at all is refused.
 	await choose([new File([new Uint8Array(4096)], "dmm_stub.bin")]);
-	assert.match(S.error, /does not match any DeltaMM file.*My own build with the loader/);
+	assert.match(S.error, /not a DeltaMM image for the AT-D878UVII/);
 	await choose([sim("DeltaMM_0.0.1-practice_stub.bin"), sim("DeltaMM_0.0.1-practice_slot.bin")]);
 	assert.equal(S.plan, null, S.error);
 	assert.match(text(), /Still needed: DeltaMM_0\.0\.1-practice_loader\.bin/);
@@ -165,7 +165,7 @@ test("practice mode: update over USB with DeltaMM's loader", async () => {
 	assert.match(S.error, /plain image .*not one of the loader's three files/);
 	await choose([sim("DeltaMM_0.0.1-practice_loader.bin")]);
 	assert.equal(S.plan?.kind, "loader-install", S.error);
-	assert.equal(S.base.verified, "DeltaMM 0.0.1-practice from practice/firmware (pre-release), SHA-256 verified (all three files)");
+	assert.equal(S.base.verified, "DeltaMM 0.0.1-practice from practice/firmware (pre-release), matches the release (all three files)");
 	assert.equal(S.plan.image.length, 987136);
 	await click(/^Continue$/);
 	assert.equal(S.step, "connect");

@@ -66,24 +66,24 @@ test("practice mode: backup, combine, install", async () => {
 	let saved2 = downloads.length;
 	await click(/Download DeltaMM_0\.0\.1-practice\.bin/);
 	assert.equal(downloads.length, saved2 + 1, "the practice file is offered as a download");
-	// A file that matches nothing is refused, with the way to own builds.
+	// A DeltaMM image that matches no listed release is accepted when its
+	// boot slot is empty: the slot decides, not the list.
 	const changed = S.sim.files[plainName].slice();
 	changed[1000] ^= 1;
 	await choose([new File([changed], plainName)]);
-	assert.match(S.error, /does not match any DeltaMM file of the releases listed from GitHub \(practice\/firmware\)/);
-	assert.match(S.error, /Show advanced options and choose My own build/);
-	assert.equal(S.base, null);
+	assert.match(S.base?.verified ?? "", /not one of the listed releases/, S.error);
+	assert.equal(S.base.slot.state, "empty");
 	// A verified file of the wrong kind.
 	await choose([new File([S.sim.files["DeltaMM_0.0.1-practice_slot.bin"]], "DeltaMM_0.0.1-practice_slot.bin")]);
-	assert.match(S.error, /slot\.bin \(SHA-256 verified\) is DeltaMM 0\.0\.1-practice's image for the loader's slot, not the plain image/);
+	assert.match(S.error, /slot\.bin \(it matches DeltaMM_0\.0\.1-practice_slot\.bin\) is DeltaMM 0\.0\.1-practice's image for the loader's slot, not the plain image/);
 	// The older release's file, picked while the newest is shown: verified as what it is.
 	await choose([new File([S.sim.files["DeltaMM_0.0.0-practice-old.bin"]], "renamed.bin")]);
-	assert.equal(S.base?.verified, "DeltaMM 0.0.0-practice-old from practice/firmware, SHA-256 verified", S.error);
+	assert.equal(S.base?.verified, "DeltaMM 0.0.0-practice-old from practice/firmware, matches the release", S.error);
 	assert.equal(S.releaseIndex, 1);
 	// The right one.
 	await choose([new File([S.sim.files[plainName]], plainName)]);
-	assert.equal(S.base?.verified, "DeltaMM 0.0.1-practice from practice/firmware (pre-release), SHA-256 verified", S.error);
-	assert.match(text(), /✓ DeltaMM 0\.0\.1-practice from practice\/firmware \(pre-release\), SHA-256 verified/);
+	assert.equal(S.base?.verified, "DeltaMM 0.0.1-practice from practice/firmware (pre-release), matches the release", S.error);
+	assert.match(text(), /✓ DeltaMM 0\.0\.1-practice from practice\/firmware \(pre-release\), matches the release/);
 	assert.equal(S.base.slot.state, "empty", S.error);
 	assert.equal(S.plan, null, "waits for the AnyTone file");
 	await click(/simulated AnyTone/);

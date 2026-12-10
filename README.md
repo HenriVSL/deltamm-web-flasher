@@ -14,9 +14,11 @@ A static site for the AnyTone AT-D878UVII running
   flasher lists the releases of the DeltaMM repositories in
   `data/sources.json` through GitHub's API (`static/js/flasher/github.js`,
   cached in the tab for 10 minutes), links to the files on GitHub, and
-  installs a file the visitor downloaded and picked only if its SHA-256
-  matches a listed asset. Unlisted builds go under the advanced options
-  (My own build), unverified.
+  takes the file the visitor downloaded and picks. What decides is the
+  image itself: a DeltaMM image whose boot slot is empty, so the boot
+  program can be filled in from AnyTone's file, is installed; one that
+  matches a listed release is named as that release. Anything else (a
+  filled or missing slot) only with Show advanced options ticked.
 - **Combiner**: release images ship with the SCT3258 baseband
   boot program left out (`docs/boot-slot.md`). The page cuts it out of the
   visitor's own AnyTone firmware file and fills the slot in the browser,
