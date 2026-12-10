@@ -4,6 +4,15 @@
   "model": "D878UV2",
   "releases": [
     {
+      "version": "0.26.0-aprs.1",
+      "date": "2026-12-10",
+      "file": "firmware/d878uv2/DeltaMM_0.26.0-aprs.1.bin",
+      "size": 240020,
+      "sha256": "81eb4d6f4b263becd0448abeca3f7e9b3a6fefc9db3c85a1567e87351fdd0da4",
+      "notes": "Tommi's main 0.26.0 with the improved APRS (#21): software APRS decoding on every D878UVII, the stations heard, beacons that wait for a free channel. Not yet tested on a radio.",
+      "commit": "https://github.com/HenriVSL/firmware/commit/91406bde3f807d5c7737941ca7798248bc8ee848"
+    },
+    {
       "version": "0.26.0-loader-1",
       "date": "2026-12-09",
       "file": "firmware/d878uv2/DeltaMM_0.26.0-loader-1.bin",
