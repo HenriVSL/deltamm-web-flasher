@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
       - name: Check that every module parses
         run: find static tools -name '*.js' -o -name '*.mjs' | xargs -n1 node --check
       - name: Tests
