@@ -105,6 +105,13 @@ export const APRS_SETTINGS = 0x02501000; // DMR APRS channel indices at 0x40 (8 
 export const SETTINGS_EXTENSION = 0x02501400;
 export const APRS_CURRENT_CHANNEL = 0x0fa2;
 
+// DeltaMM's preferences record (dmm_prefs.js; DeltaMM's layout constant
+// Preferences): 128 bytes in the first channel bank's block, past its
+// channels and their extension records. Codeplugs keep nothing there; the
+// factory firmware ignores it. All 0xFF until DeltaMM first writes it.
+export const DMM_PREFS = 0x0081e000;
+export const DMM_PREFS_BYTES = 0x80;
+
 /// Rows read first: every bitmap and the fixed blocks, [address, length].
 /// What else to read follows from the bitmaps (plan.js).
 export const FIXED_RANGES = [
@@ -118,6 +125,7 @@ export const FIXED_RANGES = [
 	[PRIMARY_ID, 0x20],
 	[GROUP_LIST_BITMAP, 0x20],
 	[CONTACT_BITMAP, CONTACT_BITMAP_BYTES],
+	[DMM_PREFS, DMM_PREFS_BYTES],
 ];
 
 /// Where DeltaMM's codeplug writer takes writes, [first, end): from the first

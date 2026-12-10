@@ -16,7 +16,8 @@ A static site for the AnyTone AT-D878UVII running
   so this site never distributes AnyTone code.
 - **Codeplug editor** (`codeplug/`): reads and writes the D878UVII
   codeplug over the programming protocol, edits channels, zones,
-  contacts, scan lists and roaming; opens and saves QDMR YAML.
+  contacts, scan lists and roaming, and DeltaMM's own frequency offset
+  (its settings record in the codeplug); opens and saves QDMR YAML.
 
 Structure inspired by, and some modules adapted from, the
 [DM32 Web CPS & Flasher](https://github.com/donttellmeimcute/dm32-web-cps-flasher)

@@ -19,6 +19,7 @@ import * as L from "./layout.js";
 import {
 	bit, CTCSS, CUSTOM_CTCSS, getBcd, getName, putBcd, putBit, putName, toneEqual,
 } from "./fields.js";
+import { parseRecord, setField } from "./dmm_prefs.js";
 
 export class ModelError extends Error {}
 
@@ -326,6 +327,7 @@ export function decode(image) {
 	decodeZones(image, m);
 	decodeContactOrder(image, m);
 	decodeSettings(image, m);
+	decodeDmmPrefs(image, m);
 	return m;
 }
 
@@ -379,6 +381,29 @@ function decodeSettings(image, m) {
 		aprsChannels: Array.from({ length: 8 }, (_, i) => le16(aprs, i * 2)),
 	};
 	m.settings = { ...v, _orig: structuredClone(v) };
+}
+
+// DeltaMM's preferences record (dmm_prefs.js). state: "unread" (an image
+// without its rows, such as an older image file), "absent", "valid" or
+// "invalid"; values: every known field as the record holds it (null: the
+// firmware's default). Only the frequency offset is edited (offsetHz, null
+// for the default). replace: an invalid record is to be replaced (the user
+// asked for it), with nothing but offsetHz in it.
+function decodeDmmPrefs(image, m) {
+	const info = image.has(L.DMM_PREFS, L.DMM_PREFS_BYTES) ? parseRecord(image.get(L.DMM_PREFS, L.DMM_PREFS_BYTES)) : { state: "unread" };
+	const offsetHz = info.state === "valid" ? info.values.frequencyOffset : null;
+	m.dmmPrefs = { ...info, offsetHz, replace: false, _orig: { offsetHz, replace: false } };
+}
+
+/// True if the DeltaMM settings were edited.
+export const dmmPrefsChanged = (m) => !!m.dmmPrefs && (m.dmmPrefs.offsetHz !== m.dmmPrefs._orig.offsetHz || m.dmmPrefs.replace);
+
+/// Takes the DeltaMM settings edits of model @p from over to model @p to
+/// (decoded from another image: a file laid over the radio's codeplug).
+export function carryDmmPrefs(from, to) {
+	if (!dmmPrefsChanged(from)) return;
+	to.dmmPrefs.offsetHz = from.dmmPrefs.offsetHz;
+	to.dmmPrefs.replace = from.dmmPrefs.replace && to.dmmPrefs.state === "invalid";
 }
 
 // --- Editing helpers (used by the page and by the YAML import) ---
@@ -506,6 +531,7 @@ export function encode(m, image, { force = false } = {}) {
 	const zones = encodeZones(m, image);
 	encodeContactTables(m, image, force);
 	encodeSettings(m, image, zones);
+	encodeDmmPrefs(m, image);
 	return image;
 }
 
@@ -732,6 +758,22 @@ function encodeSettings(m, image, { map: zoneMap, target }) {
 	}
 }
 
+// Only the record's frequency offset bytes (and its length and checksum)
+// change; a record that is not there yet is created with nothing else in it.
+function encodeDmmPrefs(m, image) {
+	if (!dmmPrefsChanged(m)) return;
+	const p = m.dmmPrefs;
+	if (!image.has(L.DMM_PREFS, L.DMM_PREFS_BYTES)) {
+		throw new ModelError("the DeltaMM settings record was not read: read the radio to change DeltaMM settings");
+	}
+	const before = p.replace ? new Uint8Array(L.DMM_PREFS_BYTES).fill(0xff) : image.get(L.DMM_PREFS, L.DMM_PREFS_BYTES);
+	try {
+		image.set(L.DMM_PREFS, setField(before, "frequencyOffset", p.offsetHz));
+	} catch (e) {
+		throw new ModelError(e.message);
+	}
+}
+
 /// What changed since the codeplug was read, per kind: {added, changed, removed}.
 export function changes(m) {
 	const out = {};
@@ -756,5 +798,6 @@ export function changes(m) {
 	const s = { ...m.settings };
 	delete s._orig;
 	out.settings = { changed: same(s, m.settings._orig) ? 0 : 1 };
+	out.dmmPrefs = { changed: dmmPrefsChanged(m) ? 1 : 0 };
 	return out;
 }

@@ -54,3 +54,6 @@ dialog { border: 1px solid var(--border); border-radius: var(--radius); backgrou
 dialog::backdrop { background: rgb(0 0 0 / 40%); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-4); }
 .log-box { margin-top: var(--space-5); }
+.dmm-values { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-4); margin: var(--space-3) 0; }
+.dmm-values dt { color: var(--muted, inherit); }
+.dmm-values dd { margin: 0; }
